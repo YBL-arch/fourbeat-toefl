@@ -199,3 +199,11 @@ nav{gap:30px}
 .relayTools .outline:disabled{opacity:.4}
 @media(max-width:380px){.relayTools .primary,.relayTools .outline:not(.switch){padding-inline:10px;min-width:0;font-size:.86rem}}
 
+
+.syncLine{display:flex;align-items:center;gap:8px;font-size:.91rem;color:#585267;line-height:1.55;margin:14px 4px 12px;flex-wrap:wrap}
+.syncLine>span[role]{flex:1;min-width:160px}
+.syncDot{width:9px;height:9px;border-radius:50%;background:#aaa3b2;flex-shrink:0}
+.syncOn{background:#16815f}.syncWarn{background:#cd8532}
+.syncLine .link,.rankNotes .link{font-size:.88rem;min-height:30px}
+.joinForm .joinNote{line-height:1.65}
+@media(max-width:420px){.syncLine{font-size:.875rem}.joinForm .joinChoices button{min-width:0;padding-inline:12px}}

@@ -84,7 +84,7 @@ function handleSkills(act,i){
   else return false;
   paintSkills();return true;
 }
-const draft=()=>state.drafts[key()]??(query().type==='sentence'?[]:query().choices?null:'');
+const draft=()=>state.drafts[key()]??(query().prefixes?query().prefixes.map(()=>''):query().type==='sentence'?[]:query().choices?null:'');
 const main=$('#main'),modal=$('#modal');
 function save(){
   try{localStorage.setItem(storageKey,JSON.stringify(state))}
@@ -100,9 +100,9 @@ function dialog(title,html){
 }
 function help(){
   dialog('练习与评分说明',`
-    <p>点击“选择科目”，听说读写任选一到四科，每科一题。24 组共 96 题，轮换新版 TOEFL iBT 的 12 种任务。点击组号可选题，也可以随时切换科目。</p>
+    <p>点击“选择科目”，听说读写任选一到四科，每科一题。${bank.length} 组共 ${bank.length*4} 道练习，轮换新版 TOEFL iBT 的 12 种任务。点击组号可按题型、练习阶段或未练状态筛选。第 25 组起为新增原创题，难度由编辑标注，未按考试分数校准。</p>
     <h3>练习分怎么算</h3>
-    <p>每题满分 100，本组报告取已选各科最近一次得分的平均值。选择、拼写和组句按参考答案判分。补词和跟读缩短为单空、单句，组句采用指定语序。练习允许回放和重做，不模拟自适应考试，不换算 ETS 分数。</p>
+    <p>每题满分 100，本组报告取已选各科最近一次得分的平均值。选择、拼写和组句按参考答案判分。第 1 至 24 组的补词练习为单空，第 25 组起的补词练习每段 10 空，每空 10 分。复述按单句计分，第 25 组起可连练同一场景的 7 句复述或 4 道访谈题。组句采用指定语序。练习允许回放和重做，不模拟自适应考试，不换算 ETS 分数。</p>
     <p><b>听后复述</b>　用英文转写与原句的词级编辑距离计算匹配率，忽略大小写和标点。可先回听并修改转写。无法据此判断发音、重音和语调。</p>
     <p><b>面试和写作</b>　按主题词、要点、论证线索、篇幅、重复度或格式做规则估分。过短、照抄或离题会限制得分。可接受的同义表达也可能漏判。请对照范例检查语意、语法和论证质量。</p>
     <h3>录音和记录</h3>
@@ -114,8 +114,45 @@ function help(){
     <p>本练习根据 2026 年新版托福题型和机经情境编写。音频采用合成语音，题目为非官方仿题。</p>
     <div class="links"><a href="https://www.ets.org/toefl/test-takers/ibt/about/content.html" target="_blank" rel="noopener">ETS 考试结构</a><a href="https://www.ets.org/pdfs/toefl/toefl-ibt-test-overview.pdf" target="_blank" rel="noopener">ETS 题型与评分指南</a></div>`);
 }
+const seriesBands=[['全部练习',0,bank.length],['新增题组',24,bank.length],['原有练习',0,24],['巩固',24,36],['进阶',36,48],['挑战',48,bank.length]];
+let filterBand=0,filterType='',onlyNew=false;
 function pick(){
-  dialog('选择练习组','<p class="muted">当前练习 '+included()+'，下方显示今日进度。</p><div class="picker">'+bank.map((row,i)=>btn('pick-'+i,'<b>第 '+pad(i+1)+' 组</b><span>'+completed(i)+' / '+state.skills.length+'</span><small>'+state.skills.map(c=>names[row[c].type][1]).join(' · ')+'</small>','pick'+(i===state.g?' picked':''))).join('')+'</div>');
+  player?.pause();
+  const ranges=seriesBands.filter(([,a,b])=>a<bank.length&&b>a);
+  const types=cats.map(([label],i)=>'<optgroup label="'+label+'">'+[...new Set(bank.map(row=>row[i].type))].map(t=>'<option value="'+t+'">'+names[t][1]+'</option>').join('')+'</optgroup>').join('');
+  dialog('选择练习组',`<div class="bankFilters">
+    <select id="pickBand" aria-label="按题组范围筛选">${ranges.map(([t,a,b],n)=>'<option value="'+n+'">'+t+' '+pad(a+1)+'–'+pad(Math.min(bank.length,b))+'</option>').join('')}</select>
+    <select id="pickType" aria-label="按题型筛选"><option value="">全部题型</option>${types}</select>
+    <div><label><input type="checkbox" id="onlyNew">只看未练</label><span id="pickCount" aria-live="polite"></span></div>
+    </div><div class="picker" id="pickList"></div>`);
+  $('#pickBand').value=String(filterBand);$('#pickType').value=filterType;$('#onlyNew').checked=onlyNew;
+  for(const id of ['pickBand','pickType','onlyNew'])$('#'+id).onchange=drawPicks;
+  drawPicks();
+}
+function drawPicks(){
+  filterBand=Number($('#pickBand').value);filterType=$('#pickType').value;onlyNew=$('#onlyNew').checked;
+  const [,a,b]=seriesBands[filterBand]||seriesBands[0];
+  const cards=[];
+  bank.forEach((row,i)=>{
+    if(i<a||i>=b)return;
+    const subject=row.findIndex(q=>q.type===filterType);
+    if(filterType&&subject<0)return;
+    const focus=subject>=0?subject:state.skills.length===1?state.skills[0]:-1;
+    const columns=focus>=0?[focus]:state.skills;
+    const done=columns.filter(c=>state.results[key(i,c)]).length;
+    if(onlyNew&&done===columns.length)return;
+    const q=row[focus];
+    const title=q?q.series?q.series+' · '+q.step+'/'+q.steps:q.title:columns.map(c=>names[row[c].type][1]).join(' · ');
+    const hint=q?names[q.type][1]+' · '+q.skill:'';
+    cards.push(btn('pick-'+i+(focus>=0?'-'+focus:''),'<b>第 '+pad(i+1)+' 组</b><span>'+(done===columns.length?'已练':done?done+' / '+columns.length:'未练')+'</span><small>'+esc(title)+'</small>'+(hint?'<small class="muted">'+esc(hint)+'</small>':''),'pick'+(i===state.g?' picked':'')));
+  });
+  $('#pickCount').textContent=cards.length+' 组 · '+(filterType?'点击进入该题':'按所选科目统计');
+  $('#pickList').innerHTML=cards.join('')||'<div class="bankEmpty">这个范围内没有匹配的练习。'+btn('resetPick','查看全部','link')+'</div>';
+}
+function speakSeries(q){
+  if(!q.series)return '';
+  const start=state.g-q.step+1;
+  return '<div class="seriesLine"><b>'+esc(q.series)+'</b><span>'+q.step+' / '+q.steps+'</span><div>'+Array.from({length:q.steps},(_,i)=>btn('visit-'+(start+i)+'-1',i+1,'seriesStep','aria-label="第 '+(i+1)+(q.type==='repeat'?' 句':' 问')+'" aria-pressed="'+(q.step===i+1)+'"'+(state.results[key(start+i,1)]?' data-done="yes"':''))).join('')+'</div></div>';
 }
 function navbar(){
   $('#help').innerHTML=ico('circle',22);
@@ -166,7 +203,28 @@ function micPanel(q){
     <p class="small" id="recMsg">无法录音时可直接输入英文，或在浏览器中打开。自动转写可能使用浏览器的在线语音服务。</p>
     ${box(repeat?'输入或校对你复述的英文句子…':'输入或校对你的英文回答…',true)}`;
 }
+function renderGaps(q){
+  const list=blanksFor(q),values=draft();
+  let i=0;
+  const passage=esc(q.passage).replace(/\{\{.*?\}\}/g,()=>{
+    const {prefix,suffix}=list[i],n=suffix.length,value=values[i];
+    i++;
+    return '<span class="blank">'+esc(prefix)+'<input type="text" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="'+(i===list.length?'done':'next')+'" data-gap="'+(i-1)+'" aria-label="第 '+i+' 空，补 '+n+' 个字母" value="'+esc(value)+'" maxlength="28" style="width:'+Math.max(2.6,n*1.23+.92)+'ch" placeholder="'+'_'.repeat(n)+'"></span>';
+  });
+  return '<div class="gapIntro"><span>补全剩余字母，每空 10 分。空白计 0 分。</span><b id="gapCount">已填 '+values.filter(x=>x.trim()).length+' / '+list.length+'</b></div><article class="passage gaps" lang="en">'+passage+'</article>';
+}
+function reviewGaps(q,values){
+  const marks=markBlanks(q,values);
+  let i=0;
+  const passage=esc(q.passage).replace(/\{\{.*?\}\}/g,()=>{
+    const v=marks[i++];
+    return '<span class="gapKey '+(v.right?'isRight':'isWrong')+'"><sup>'+i+'</sup>'+esc(v.word)+'</span>';
+  });
+  const rows=marks.map(({word,prefix,suffix,hint,right,guess},idx)=>'<li><b class="'+(right?'isRight':'isWrong')+'">'+(right?'✓':'×')+' '+(idx+1)+'</b> <div><span lang="en">'+(right?'':'<del>'+esc(guess)+'</del> → ')+esc(prefix)+'<strong>'+esc(suffix)+'</strong></span><small>'+esc(hint)+'</small></div></li>').join('');
+  return '<article class="passage gaps" lang="en">'+passage+'</article><h4>逐空核对</h4><ol class="gapReview">'+rows+'</ol>';
+}
 function reading(q){
+  if(q.prefixes)return renderGaps(q);
   if(q.type==='cloze'){
     const n=fullWord(q).length-q.prefix.length;
     return '<p class="instruction">补全下文中的单词，填写剩余 '+n+' 个字母。</p><article class="passage" lang="en">'+esc(q.passage).replace(/\{\{[^}]+\}\}/,'<span class="blank">'+esc(q.prefix)+'<input id="cloze" value="'+esc(draft())+'" aria-label="补全单词，填写剩余字母" autocomplete="off" spellcheck="false" maxlength="28" style="width:'+Math.max(4,n*1.2)+'ch" placeholder="'+'_'.repeat(n)+'"></span>')+'</article>';
@@ -175,6 +233,7 @@ function reading(q){
 }
 function sentence(q){
   const arr=draft(),seq=q.parts.map((_,i)=>i).sort((i,j)=>Math.sin((state.g+8)*(i+2))-Math.sin((state.g+8)*(j+2)));
+  if(seq.every((x,i)=>x===i))seq.push(seq.shift());
   return `<p class="instruction">点击词块组成完整句子，点选已放入的词块可撤回。</p>
   <article class="passage" lang="en">${esc(q.context)}</article>
   <div class="pieceLine"><b>你的句子</b>${btn('clear','清空','link','id="reset" '+(arr.length?'':'disabled'))}</div>
@@ -189,9 +248,10 @@ function writing(q){
 }
 function canSubmit(){
   const d=draft(),q=query();
-  return q.choices?Number.isInteger(d):q.type==='sentence'?d.length===q.parts.length:!!d.trim();
+  return q.prefixes?d.some(v=>v.trim()):q.choices?Number.isInteger(d):q.type==='sentence'?d.length===q.parts.length:!!d.trim();
 }
 function answerText(q,a){
+  if(q.prefixes)return markBlanks(q,a).map(v=>v.guess).join(' / ');
   if(q.choices)return letters[a]+'　'+q.choices[a];
   if(q.type==='cloze')return a.toLowerCase().trim().startsWith(q.prefix.toLowerCase())?a:q.prefix+a.trim();
   if(q.type==='sentence')return a.map(i=>q.parts[i]).join(' ')+q.end;
@@ -210,14 +270,13 @@ function gradeBlock(q,data,current=true){
    <div class="gradeTop"><div class="bigscore ${r.score>=80?'good':''}">${r.score}<small> / 100</small></div><div><h3>${esc(r.head)}</h3><span class="muted">${approx?'规则估分':oral?'转写匹配率':'练习得分'} · ${esc(q.skill)}</span></div></div>
    ${rows}
    ${current&&(q.lines||oral)?audioPanel():''}
-   <p class="resultPrompt" lang="en">${esc(prompt)}</p>
-   ${ans}
+   ${q.prefixes?reviewGaps(q,answer):'<p class="resultPrompt" lang="en">'+esc(prompt)+'</p>'+ans}
    ${r.checks?.length?'<div class="checks">'+r.checks.map(([a,b])=>'<div><b>'+esc(a)+'</b><span>'+esc(b)+'</span></div>').join('')+'</div>':''}
    ${q.choices&&q.answer!==answer?'<p class="right"><b>参考答案</b>　'+letters[q.answer]+'　'+esc(q.choices[q.answer])+'</p>':''}
    <h4>作答分析</h4>${r.notes.map(n=>'<p>'+esc(n)+'</p>').join('')}
    ${data.voice?'<h4>录音回听提示</h4><p>'+esc(data.voice)+'</p><p class="small">由设备音量估计，环境声可能影响结果。此项不计分。</p>':''}
    <div class="advice"><h4>${ico('idea',19)}针对性建议</h4><p>${esc(r.focus)}</p>${r.extra?'<p>'+esc(r.extra)+'</p>':''}</div>
-   ${source}
+   ${q.prefixes?'':source}
    ${r.sample&&q.type!=='repeat'?'<details '+(q.type==='sentence'?'open':'')+'><summary>'+(q.type==='sentence'?'参考语序':'参考范例')+'</summary><div lang="en" class="passage">'+esc(r.sample)+'</div></details>':''}
    <p class="small">${cats[data.c][0]} · 情境改编练习${oral?' · 仅分析文字，不评发音':''}${approx?' · 关键词可能漏判同义表达':''}</p></div>`;
 }
@@ -227,7 +286,9 @@ function showQ(){
   return topBlock()+`<section class="card">
     <div class="heading"><h2 lang="en">${names[q.type][0]}</h2><span class="tag">${names[q.type][1]}</span>${btn('mark',ico('mark',22),'square bookmark'+(bookmarked?' marked':''),'aria-label="'+(bookmarked?'取消收藏':'收藏本题')+'" aria-pressed="'+bookmarked+'" title="'+(bookmarked?'取消收藏':'收藏本题')+'"')}</div>
     ${r&&finished?'<div id="roundRank">'+rankAction()+'</div>':''}
+    ${speakSeries(q)}
     <div class="item" id="question">${item}</div>
+    ${q.series&&r&&q.step<q.steps?'<div class="followSeries">'+btn('visit-'+(state.g+1)+'-1','继续'+q.series+' · '+(q.type==='repeat'?'下一句':'下一问')+' →','link')+'</div>':''}
     ${r&&!finished?'<div id="roundRank">'+rankAction()+'</div>':''}
     <div class="foot"><div class="progress"><span class="ticks">${state.skills.map(i=>'<i class="'+(result(state.g,i)?'complete':state.c===i?'current':'')+'"></i>').join('')}</span><span>已完成 ${completed(state.g)} / ${state.skills.length}</span></div>
     <div class="flex">${r?btn('retry',ico('redo',17)+'重做','outline')+btn(finished?'summary':'next',finished?'查看本组报告':'下一题','primary'):btn('submit','提交答案','primary','id="submit" '+(canSubmit()?'':'disabled'))}</div></div>
@@ -250,7 +311,7 @@ const stamp=d=>new Date(d).toLocaleString('zh-CN',{month:'numeric',day:'numeric'
 function historyList(){
   const practiced=Object.keys(state.results).length,done=dailyBest().filter(x=>x!==null).length,avgScore=practiced?avg(Object.values(state.results).map(r=>r.grade.score)):'—';
   return `<div class="topic"><h1>练习记录</h1>${btn('practice','继续练习','outline')}</div>
-  <div class="stats"><div><span>今日已练科目</span><b>${done} <small>/ 4</small></b></div><div><span>已练题数</span><b>${practiced} <small>/ 96</small></b></div><div><span>各题最近一次均分</span><b>${avgScore}</b></div></div>
+  <div class="stats"><div><span>今日已练科目</span><b>${done} <small>/ 4</small></b></div><div><span>已练题数</span><b>${practiced} <small>/ ${bank.length*4}</small></b></div><div><span>各题最近一次均分</span><b>${avgScore}</b></div></div>
   <section class="card log"><h2>提交记录</h2>${state.hist.length?state.hist.slice().reverse().map((e,i)=>logRow(e,'past-'+(state.hist.length-1-i),stamp(e.date))).join(''):empty('history','还没有练习记录','提交第一道题后，就能在这里回看答案与分析。')}</section>`;
 }
 function empty(icon,title,text){
@@ -303,7 +364,18 @@ function retry(){
   render();
 }
 function update(){if($('#submit'))$('#submit').disabled=!canSubmit()||!!rec;save()}
+document.addEventListener('keydown',e=>{
+  if(e.key==='Enter'&&e.target.matches('[data-gap]')&&!e.isComposing){
+    e.preventDefault();
+    const next=$('[data-gap="'+(Number(e.target.dataset.gap)+1)+'"]');
+    if(next)next.focus();else $('#submit')?.focus();
+  }
+});
 document.addEventListener('input',e=>{
+  if(e.target.matches('[data-gap]')){
+    const a=draft().slice();a[Number(e.target.dataset.gap)]=e.target.value;state.drafts[key()]=a;
+    $('#gapCount').textContent='已填 '+a.filter(x=>x.trim()).length+' / '+a.length;update();return;
+  }
   if(e.target.id==='relayAlias'){aliasEdit();return}
   if(['essay','cloze'].includes(e.target.id)){
     state.drafts[key()]=e.target.value;
@@ -325,7 +397,8 @@ document.addEventListener('click',e=>{
   if(act==='close'){modal.close();return}
   if(act==='help'){help();return}
   if(act==='picker'){pick();return}
-  if(act==='pick'){modal.close();goto(i,firstOpen(i));return}
+  if(act==='resetPick'){filterBand=0;filterType='';onlyNew=false;pick();return}
+  if(act==='pick'){modal.close();goto(i,z!==undefined?Number(z):firstOpen(i));return}
   if(act==='past'){
     const d=state.hist[i],q=query(d.g,d.c);
     dialog('第 '+pad(d.g+1)+' 组 · '+names[q.type][1],gradeBlock(q,d,false)+btn('visit-'+d.g+'-'+d.c,'前往这道题','primary'));return

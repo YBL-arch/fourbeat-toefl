@@ -23,7 +23,27 @@ function alignment(target,answer){
 function hits(keys,str){
   return [...new Set(keys.map(k=>words(k).join(' ')))].filter(k=>k&&(' '+str+' ').includes(' '+k+(k.length<4?' ':'')));
 }
+function blanksFor(q){
+  return Array.from(q.passage.matchAll(/\{\{(.*?)\}\}/g),([_,word],i)=>{
+    const prefix=q.prefixes[i];
+    return {word,prefix,suffix:word.slice(prefix.length),hint:q.hints[i]};
+  });
+}
+function markBlanks(q,values){
+  return blanksFor(q).map(({word,prefix,suffix,hint},i)=>{
+    const input=String(values[i]??'').trim().toLowerCase();
+    const right=input===word.toLowerCase()||input===suffix.toLowerCase();
+    const guess=right?word:!input?'未填':input.startsWith(prefix.toLowerCase())&&input.length>suffix.length?input:prefix+input;
+    return {word,prefix,suffix,hint,right,guess};
+  });
+}
 function scoreAnswer(q,a){
+  if(q.type==='cloze'&&q.prefixes){
+    const marks=markBlanks(q,a),n=marks.length,missed=marks.filter(x=>!x.right);
+    const score=Math.round((1-missed.length/n)*100);
+    return {score,head:'补对 '+(n-missed.length)+' / '+n+' 个词',notes:[q.why],
+      focus:missed.length?'重做时先检查 '+missed.slice(0,3).map(x=>x.word).join('、')+'。'+q.tip:q.tip};
+  }
   if(q.choices){
     const yes=q.answer===a;
     return {score:yes?100:0,head:yes?"回答正确":'正确选项是 '+letters[q.answer],notes:[...(!yes?['你选了 '+letters[a]+'。'+q.traps[a].replace(/^[A-D]\s*[：:、.．]?\s*/,'')]:[]),q.why],focus:q.tip};

@@ -26,6 +26,17 @@ function readParticipation(){
   }
 }
 let lastChecked=0,errorsInRow=0,afterTime=0;
+const boardPollMs=60000,boardIdleMs=300000;
+let boardActiveUntil=0,listFailures=0;
+function noteBoardActivity(){
+  if(view==='board'&&!document.hidden)boardActiveUntil=Date.now()+boardIdleMs;
+}
+function pollDue(){
+  const now=Date.now();
+  if(now>=boardActiveUntil||boardScope==='previous'&&leaderData&&!listError)return false;
+  const delay=Math.min(boardIdleMs,boardPollMs*2**Math.min(3,listFailures));
+  return now-lastChecked>=delay;
+}
 function retryLater(){
   afterTime=Date.now()+Math.min(120000,5000*2**Math.min(5,errorsInRow++));
 }
@@ -37,7 +48,7 @@ function revive(force=false){
   dayCheck();
   if(currentPref().leaving){postSets(true);return}
   if(optedIn()&&unsentSets().length)postSets();
-  else if(view==='board'&&!loadingList&&!modal.open&&(force||Date.now()-lastChecked>=20000))fetchBoard();
+  else if(view==='board'&&!loadingList&&!modal.open&&(force||pollDue()))fetchBoard();
 }
 const metricKeys=['listening','speaking','reading','writing'];
 const boards=['overall',...metricKeys];
@@ -129,7 +140,7 @@ function openJoin(){
     <label for="boardName">公开昵称</label><div class="aliasField"><input id="boardName" maxlength="10" autocomplete="off" value="${esc(nick)}">${btn('randomAlias',ico('shuffle',17)+'换一个','outline')}</div>
     <span class="small">2–10 个汉字、字母、数字或下划线，不可为纯数字。建议使用化名。</span>
     <p class="joinNote">确认后，这台设备每天自动上榜，包括今天已答的题目。${isSupabase?'Fourbeat 通过 Supabase':'Fourbeat 云端服务'}临时接收各题最佳作答并重新评分，口语只发送转写，不上传录音。数据库不保存作答原文。请勿在回答中填写隐私信息。</p>
-    <p class="joinNote">这是公开榜单，所有访客都能看到昵称、名次、分数和组数。你可以随时关闭自动上榜并撤下今日成绩。昨天的成绩仍可在昨日榜查看。身份保存在当前浏览器。</p>
+    <p class="joinNote">所有访客都能看到昵称、名次、分数和组数。云端只保留北京时间今天和昨天的榜单，过期后自动清理，不影响本机练习记录。你可以随时关闭自动上榜并撤下今日成绩。身份保存在当前浏览器。</p>
     <div role="alert" id="joinError"></div>
     <div class="joinChoices">${btn('close','暂不上榜','outline')}${btn('commitBoard','确认开启','primary')}</div></div>`);
 }
@@ -145,7 +156,7 @@ async function acceptBoard(){
   resetWait();modal.close();boardScope='today';boardPage=0;
   const marks=dailyBest();
   boardMetric=overall(marks)!==null?'overall':!markCount(marks)?metricKeys[state.c]:metricKeys[marks[state.c]!==null?state.c:marks.findIndex(x=>x!==null)];
-  view='board';leaderData=null;boardAddress();
+  view='board';noteBoardActivity();leaderData=null;boardAddress();
   if(!todaysSets().length){openBoard('today',boardMetric);toast('已开启自动上榜，答完题将自动同步。');return}
   await postSets();
 }
@@ -273,8 +284,8 @@ async function fetchBoard(clear=false){
       rememberMarks(data);
       if(optedIn()&&!unsentSets().length){postError='';resetWait()}
     }
-    lastChecked=Date.now();
-  }catch(e){if(seq===listID)listError=boardMessage(e)}
+    lastChecked=Date.now();listFailures=0;
+  }catch(e){if(seq===listID){listError=boardMessage(e);lastChecked=Date.now();listFailures++}}
   finally{if(seq===listID){loadingList=false;drawBoard();updateStrip()}}
 }
 async function postSets(hide=false){
@@ -291,7 +302,7 @@ async function postSets(hide=false){
   updateStrip();
   try{
     const data=await apiBoard(hide?{action:'hide',day,token,version:3}:{action:'join',day,token,sets,alias:boardPref.alias,...listParams()});
-    resetWait();lastChecked=Date.now();readParticipation();
+    resetWait();lastChecked=Date.now();listFailures=0;readParticipation();
     if(boardPref.day!==day||boardPref.token!==token||(!hide&&!optedIn())||(hide&&optedIn()))return;
     if(hide){boardPref.sent={};boardPref.leaving=false;persistBoard();toast('已关闭自动上榜，今日成绩已撤下。')}
     else rememberMarks(data);
@@ -301,7 +312,7 @@ async function postSets(hide=false){
   }catch(e){postError=boardMessage(e);retryLater();if(hide&&boardPref.day===day&&boardPref.token===token&&!optedIn()){boardPref.leaving=true;persistBoard()}}
   finally{
     posting=false;drawBoard();updateStrip();
-    if(view==='board'&&(!leaderData||postError))fetchBoard();
+    if(view==='board'&&!postError&&!leaderData)fetchBoard();
   }
   if(!postError&&!hide&&optedIn()&&(sets.length===16||state.hist.length>historyLength)&&unsentSets().length){if(unsentSets()[0].group!==sets[0].group||state.hist.length>historyLength)postSets()}
 }
@@ -309,11 +320,16 @@ function boardAddress(){
   if(!webShare)return;
   try{window.history.replaceState(null,'',location.pathname+'?board=1&set='+(state.g+1)+'&metric='+boardMetric+'&scope='+boardScope)}catch{}
 }
-function openBoard(scope='today',metric=boardMetric){
+function openBoard(scope='today',metric=boardMetric,rollover=false){
   boardMetric=boards.includes(metric)?metric:'overall';
   boardScope=['today','same','previous'].includes(scope)?scope:'today';
   view='board';leaderData=null;boardPage=0;boardAddress();
-  stopMedia();navbar();window.scrollTo(0,0);drawBoard();fetchBoard(true);
+  if(!rollover)noteBoardActivity();
+  stopMedia();navbar();window.scrollTo(0,0);drawBoard();
+  // Successful writes already return the requested leaderboard. Avoid a parallel read.
+  if(onlineBoard&&!document.hidden&&Date.now()>=afterTime&&
+     (currentPref().leaving||optedIn()&&unsentSets().length))postSets(!!currentPref().leaving);
+  else fetchBoard(true);
 }
 function drawBoard(){
   if(view!=='board')return;
@@ -367,7 +383,7 @@ function boardScreen(){
   const nav=[['today','今日'],['same','同组'],['previous','昨日']].map(([a,t])=>btn('scope-'+a,t,boardScope===a?'chosen':'','aria-pressed="'+(boardScope===a)+'"')).join('');
   const bar=prev?btn('scope-today','回到今天','outline'):boardButton(marks);
   let rows='';
-  if(!d)rows=listError?'<div class="quiet">暂时无法读取其他人的成绩。<br>上方分数来自本机记录。</div>':'<div role="status" class="quiet">'+(posting?'正在复核成绩…':'正在读取榜单…')+'</div>';
+  if(!d)rows=listError||postError&&!loadingList?'<div class="quiet">暂时无法读取其他人的成绩。<br>上方分数来自本机记录。</div>':'<div role="status" class="quiet">'+(posting?'正在复核成绩…':'正在读取榜单…')+'</div>';
   else if(!d.total)rows='<div class="noLeaders">'+ico('cup',31)+'<h3>'+(prev?'昨天没有人参加':'等待第一位上榜的同学')+'</h3><p>'+(prev?'今天再来试试吧。':boardMetric==='overall'?(same?'完成本组四科，和好友比较综合成绩。':'可以分时段、跨题组完成四科。'):'从一道'+label+'题开始，邀请朋友一起练。')+'</p></div>';
   else{
     const items=d.entries.map(r=>`<tr class="${r.self?'myRow':''}"><td><span class="place p${r.rank<4?r.rank:0}">${r.rank}</span></td><td><strong>${esc(r.alias)}</strong>${r.self?'<span class="selfTag">我</span>':''}</td>${same?'':'<td>'+r.count+' 组</td>'}<td><strong class="pointsVal">${r.score}</strong></td></tr>`).join('');
@@ -402,7 +418,9 @@ function explainRanks(){
     <p>“同组”只比较当前题组的当日最高分，综合分也仅统计这一组。上方分数格显示个人成绩，点击切换公开榜单。题型和难度不同，练习分不代表正式考试成绩。</p>
     <h3>隐私与设备</h3>
     <p>上榜时服务器会复核选择、文本和口语转写，只保存匿名身份标记、昵称、日期、组号、分数与上榜状态等信息，不保存答案或录音。今日榜和昨日榜公开可见。关闭自动上榜会停传并在联网后撤下今日成绩。</p>
-    <p>免登录身份保存在当前浏览器。换设备或清除数据后可能无法管理之前的名次。榜单打开时每 20 秒自动刷新。断网后保留本机记录，当天恢复连接并打开练习页面后自动补传。</p>`);
+    <p>云端按北京时间保留今天和昨天两个自然日的榜单，更早的成绩自动清理，不影响本机练习记录。免登录身份保存在当前浏览器。更换设备或清除数据后可能无法管理此前的名次。</p>
+    <h3>刷新与补传</h3>
+    <p>提交后立即更新自己的成绩。查看今日榜或同组榜时，页面在前台约每分钟刷新一次。连续 5 分钟没有操作会暂停刷新，回到页面或继续操作后恢复。昨日榜已结榜，可手动刷新。断网后保留本机记录，当天恢复连接并打开练习页面后自动补传。</p>`);
 }
 function shareRanking(){
   const link=boardLink+'&metric='+boardMetric+'&scope='+boardScope;
@@ -418,7 +436,7 @@ function boardEvents(act,n){
   if(act==='metric'){openBoard(boardScope,n);return true}
   if(act==='jump'){openBoard('today',n);return true}
   if(act==='scope'){openBoard(n);return true}
-  if(act==='refreshBoard'){revive(true);return true}
+  if(act==='refreshBoard'){noteBoardActivity();revive(true);return true}
   if(act==='diagnoseBoard'){diagnoseBoard();return true}
   if(act==='nextPage'||act==='backPage'){boardPage+=act==='nextPage'?1:-1;fetchBoard(true);return true}
   if(act==='joinBoard'){openJoin();return true}
@@ -436,7 +454,7 @@ function dayCheck(){
   if(activeDay===boardDay())return;
   activeDay=boardDay();readParticipation();resetWait();listError='';postError='';leaderData=null;
   if($('#boardName')&&modal.open)modal.close();
-  if(view==='board')openBoard('today');
+  if(view==='board')openBoard('today',boardMetric,true);
   else if(!rec&&(view==='summary'||view==='practice'&&$('#roundRank')||view==='history')){
     if(view==='summary')view='practice';
     render(false);
@@ -457,13 +475,23 @@ function setupBoard(){
     document.addEventListener('visibilitychange',()=>{if(!document.hidden)dayCheck()});
     return;
   }
-  if(optedIn()||currentPref().leaving)apiBoard().then(()=>{dayCheck();revive()}).catch(()=>revive());
+  // The server clock comes back with every list, join and hide response.
+  if(view!=='board')revive();
   window.addEventListener('storage',event=>{
     if(event.key!==boardKey&&event.key!==null)return;
     readParticipation();postError='';resetWait();updateStrip();if(!posting&&view==='board')fetchBoard();
   });
-  window.addEventListener('online',()=>revive(true));
-  window.addEventListener('pageshow',event=>{if(event.persisted)revive(true)});
-  document.addEventListener('visibilitychange',()=>{if(!document.hidden){dayCheck();revive(true)}});
+  for(const event of ['pointerdown','touchstart','keydown','wheel','click'])
+    document.addEventListener(event,noteBoardActivity,{passive:true,capture:true});
+  function resumeBoard(){
+    if(document.hidden)return;
+    noteBoardActivity();dayCheck();
+    // Uploads and withdrawals resume immediately. A fresh list can be reused
+    // when WebKit delivers both pageshow and visibilitychange on the same return.
+    revive(!!(currentPref().leaving||optedIn()&&unsentSets().length||listError||!leaderData));
+  }
+  window.addEventListener('online',resumeBoard);
+  window.addEventListener('pageshow',event=>{if(event.persisted)resumeBoard()});
+  document.addEventListener('visibilitychange',resumeBoard);
   setInterval(()=>{if(!document.hidden){dayCheck();revive()}},5000);
 }

@@ -129,7 +129,7 @@ function dialog(title,html){
 }
 function help(){
   dialog('练习与评分说明',`
-    <p>可单练或组合练习。每组听力、阅读各 6 题，口语、写作各 3 题，四科共 18 题，覆盖 12 种任务。共 288 道原创仿题，编成 24 组。前 12 组听读题互不重复，后 12 组听读重新组合，口语和写作继续换新题。点击组号可选题型。</p>
+    <p>可单练或组合练习。每组听力、阅读各 6 题，口语、写作各 3 题，四科共 18 题，覆盖 12 种任务。共 576 道原创练习，编成 48 组。第 25 到 36 组为新增四科题，第 37 到 48 组继续提供新的口语和写作任务，听读重组复习第 25 到 36 组的题目。前 24 组及既有记录保留。点击组号可选题型。</p>
     <h3>练习分怎么算</h3>
     <p>每题即时反馈。每科答完后，取本轮各题首次提交分数的平均值，四舍五入到整数。比如听力答对 4/6，得 67 分。补词每段算一题，十空题每空 10 分。单题重练只更新错题本和记录，想提高成绩可重练整科或换组。报告按所选科目等权平均。练习不模拟自适应考试，不能换算 ETS 分数。</p>
     <p><b>听后复述</b>　用英文转写与原句的词级编辑距离计算匹配率，忽略大小写和标点。可先回听并修改转写。无法据此判断发音、重音和语调。</p>
@@ -140,10 +140,10 @@ function help(){
     ${onlineBoard?`<h3>每日榜单</h3>
     <p>自愿参加。本浏览器首次确认后，每科完成后自动上传该组当日最佳整轮作答给 Fourbeat 云端复核，可随时关闭。单科取当日最高分，综合取四科当日最高分的平均值，可分组完成。公开榜单只显示昵称、成绩、组数与名次，服务器不保存作答原文。可在每日榜单退出当天排名。</p>`:`<h3>本机成绩</h3><p>以北京时间自然日统计各科最高分，凑齐四科后显示综合均分。你可以保存成绩卡，发给朋友。也可在“今日成绩”中粘贴群友分享的打卡文字，按昵称生成群接龙榜。当前版本不会将成绩上传到公共榜单。</p>`}
     <h3>材料依据</h3>
-    <p>本练习根据 2026 年新版托福题型和机经情境编写。音频采用合成语音，题目为非官方仿题。</p>
-    <div class="links"><a href="https://www.ets.org/toefl/test-takers/ibt/about/content.html" target="_blank" rel="noopener">ETS 考试结构</a><a href="https://www.ets.org/pdfs/toefl/toefl-ibt-test-overview.pdf" target="_blank" rel="noopener">ETS 题型与评分指南</a></div>`);
+    <p>题型参考 ETS 新版考试说明与公开练习卷。第 25–48 组写作参考 2026 年 36 份考后回忆与解析，按话题和交际目的重新创作，组句为相关情境的语法练习。所有题目均为非官方练习，音频采用合成语音。</p>
+    <div class="links"><a href="https://www.ets.org/toefl/test-takers/ibt/about/content.html" target="_blank" rel="noopener">ETS 考试结构</a><a href="https://www.ets.org/pdfs/toefl/toefl-ibt-test-overview.pdf" target="_blank" rel="noopener">ETS 题型与评分指南</a><a href="https://www.ets.org/pdfs/toefl/toefl-ibt-teachers-resources-practice-test-2.pdf" target="_blank" rel="noopener">ETS 公开练习卷 2</a></div>`);
 }
-const seriesBands=[['全部练习',0,ROUND_PLAN.length],['听读首轮',0,12],['听读复练',12,ROUND_PLAN.length]];
+const seriesBands=[['全部练习',0,ROUND_PLAN.length],['听读首轮',0,12],['听读复练',12,24],['新题首轮',24,36],['新题复练',36,ROUND_PLAN.length]];
 let filterBand=0,filterType='',onlyNew=false;
 function pick(){
   player?.pause();
@@ -173,8 +173,8 @@ function drawPicks(){
     const q=query(ids[p],c);
     const done=columns.reduce((n,s)=>n+answered(i,s),0),count=totalTasks(columns);
     if(onlyNew&&(subject>=0?matches.every(j=>runAt(i,c)?.items[j]!=null):done===count))return;
-    const title=columns.length>1?columns.map(s=>cats[s][0]+' '+row[s].length).join(' · '):names[q.type][1]+' · '+q.skill;
-    const hint=(i<12?'听读首轮':'听读复练')+(columns.length===1?' · 第 '+(p+1)+' 题':'');
+    const title=columns.length>1?(i>=24?'写作 · '+query(row[3][2],3).skill:columns.map(s=>cats[s][0]+' '+row[s].length).join(' · ')):names[q.type][1]+' · '+q.skill;
+    const hint=(i<12?'听读首轮':i<24?'听读复练':i<36?'新题首轮':'口写新题 · 听读复练')+(columns.length===1?' · 第 '+(p+1)+' 题':'');
     cards.push(btn('pick-'+i+'-'+c+'-'+p,'<b>第 '+pad(i+1)+' 组</b><span>'+(done===count?'已完成':done+' / '+count+' 题')+'</span><small>'+esc(title)+'</small><small class="muted">'+hint+'</small>','pick'+(i===state.g?' picked':'')));
   });
   $('#pickCount').textContent=cards.length+' 组 · '+(filterType?'点击直达该题型':'今日进度');
@@ -334,7 +334,8 @@ function showQ(){
   const q=query(),r=result(),done=sectionDone(),finished=completed(state.g)===state.skills.length,bookmarked=state.saved.includes(taskKey());
   const item=r?gradeBlock(q,r):[()=>audioPanel()+choices(q),()=>micPanel(q),()=>reading(q),()=>writing(q)][state.c]();
   const next=btn('next',finished?'查看本组报告':done?'下一科':'下一题','primary');
-  return topBlock()+`<section class="card">
+  const newSets=state.g<24&&!state.seenNewSets?'<aside class="newSets"><div><b>新增 24 组练习</b><span>写作回忆题改编 · 听说读写共 288 道新题</span></div>'+btn('freshStart','从第 25 组开始','link')+btn('hideSets',ico('close',15),'square','aria-label="关闭新题提示"')+'</aside>':'';
+  return topBlock()+newSets+`<section class="card">
     ${roundHeader()}
     ${done?'<div id="roundRank">'+rankAction()+'</div>':''}
     <div class="heading"><h2 lang="en">${names[q.type][0]}</h2><span class="tag">${names[q.type][1]}</span>${btn('mark',ico('mark',22),'square bookmark'+(bookmarked?' marked':''),'aria-label="'+(bookmarked?'取消收藏':'收藏本题')+'" aria-pressed="'+bookmarked+'" title="'+(bookmarked?'取消收藏':'收藏本题')+'"')}</div>
@@ -381,6 +382,7 @@ function logRow(e,act,label){
   return btn(act,ico(cats[e.c][2],22)+'<div><b>'+(e.pack==null?cats[e.c][0]:'第 '+pad(e.pack+1)+' 组 · 第 '+(e.p+1)+' 题')+' · '+names[q.type][1]+'</b><span>'+esc(q.skill)+'</span></div><span class="date">'+label+'</span><b class="scoreVal">'+str+'</b>','logRow');
 }
 function render(scroll=true){
+  if(state.g>=24)state.seenNewSets=true;
   stopMedia();navbar();
   if(view!=='board'&&new URLSearchParams(location.search).has('board'))changeLink();
   main.innerHTML=({practice:showQ,history:historyList,saved:savedPage,summary,board:boardScreen}[view])();
@@ -486,6 +488,8 @@ document.addEventListener('click',e=>{
   if(act==='copyShare'){copyShare();return}
   if(act==='close'){modal.close();return}
   if(act==='help'){help();return}
+  if(act==='freshStart'){state.seenNewSets=true;goto(24,firstOpen(24));return}
+  if(act==='hideSets'){state.seenNewSets=true;target.closest('.newSets')?.remove();save();return}
   if(act==='picker'){pick();return}
   if(act==='resetPick'){filterBand=0;filterType='';onlyNew=false;pick();return}
   if(act==='pick'){modal.close();goto(i,z!==undefined?Number(z):firstOpen(i),pos==null?undefined:+pos);return}

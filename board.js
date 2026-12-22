@@ -3,6 +3,7 @@ const syncOrigin=window.FOURBEAT_API||'/api/board';
 const isSupabase=/^https:\/\/[a-z0-9-]+\.supabase\.co\/functions\/v1\//.test(syncOrigin);
 const boardKey='fourbeat.portable.board.v1:'+practiceId;
 const boardService=isSupabase?'Supabase':'Fourbeat 云端';
+const roundBatchLimit=4;
 const migratingBoard=()=>!!boardPref.consent&&!!boardPref.endpoint&&boardPref.endpoint!==syncOrigin;
 const sameService=()=>boardPref.endpoint===syncOrigin;
 const pendingCount=()=>unsentSets().reduce((n,s)=>n+markCount(s.answers),0);
@@ -21,7 +22,7 @@ const optedIn=()=>canAuto()&&boardPref.day===boardDay();
 function readParticipation(){
   try{boardPref=JSON.parse(localStorage.getItem(boardKey)||'{}')||{}}catch{boardPref={}}
   if(canAuto()&&boardPref.day!==boardDay()){
-    boardPref.day=boardDay();boardPref.sent={};boardPref.leaving=false;
+    boardPref.day=boardDay();boardPref.sentRounds={};boardPref.leaving=false;
     if(!persistBoard())boardPref.consent=false;
   }
 }
@@ -67,10 +68,16 @@ function deviceKey(){
 function persistBoard(){
   try{localStorage.setItem(boardKey,JSON.stringify(boardPref));return true}catch{return false}
 }
+// Each ranked answer belongs to one complete run. Individual retries stay in history.
+function isBoardRound(r,day){
+  const items=ROUND_PLAN[r.g]?.[r.c];
+  return items&&cnDate(r.date)===day&&Array.isArray(r.answer)&&
+    r.answer.length===items.length&&items.every((_,i)=>r.answer[i]!=null)&&Number.isFinite(r.grade?.score);
+}
 function todaysSets(){
-  const sets=bank.map((_,i)=>({g:i,submitted:[null,null,null,null]})),day=boardDay();
-  for(const r of state.hist){
-    if(cnDate(r.date)!==day||!sets[r.g])continue;
+  const sets=ROUND_PLAN.map((_,i)=>({g:i,submitted:[null,null,null,null]})),day=boardDay();
+  for(const r of state.rounds){
+    if(!isBoardRound(r,day))continue;
     const high=sets[r.g].submitted[r.c];
     if(!high||r.grade.score>high.grade.score)sets[r.g].submitted[r.c]=r;
   }
@@ -81,30 +88,31 @@ function dailyBest(group=null,day=boardDay(),extra=[]){
   const include=(g,c,score)=>{
     if((group===null||group===g)&&Number.isFinite(score))marks[c]=Math.max(marks[c]??0,score);
   };
-  for(const r of state.hist)if(cnDate(r.date)===day)include(r.g,r.c,r.grade.score);
+  for(const r of state.rounds)if(isBoardRound(r,day))include(r.g,r.c,r.grade.score);
   for(const row of extra)(row.marks||[]).forEach((score,i)=>include(row.g-1,i,score));
   return marks;
 }
 function unsentSets(){
-  const sent=currentPref().sent||{};
+  // Keep the opted-in identity, but never let a legacy single-item mark suppress a round.
+  const sent=currentPref().sentRounds||{};
   return todaysSets().map(({g,submitted})=>({
-    group:g+1,answers:submitted.map((r,c)=>r&&r.grade.score>(sent[key(g,c)]??-1)?r.answer:null)
+    group:g+1,answers:submitted.map((r,c)=>r&&r.grade.score>(sent[sectionKey(g,c)]??-1)?r.answer:null)
   })).filter(s=>s.answers.some(a=>a!==null));
 }
 function rememberMarks(data){
   if(!optedIn()||data.day!==boardDay())return;
   readParticipation();if(!optedIn()||data.day!==boardPref.day)return;
   const sent={};
-  for(const row of data.mine)row.marks.forEach((score,i)=>{if(score!==null)sent[key(row.g-1,i)]=score});
-  if(JSON.stringify(sent)!==JSON.stringify(boardPref.sent)){boardPref.sent=sent;persistBoard()}
+  for(const row of data.mine)row.marks.forEach((score,i)=>{if(score!==null)sent[sectionKey(row.g-1,i)]=score});
+  if(JSON.stringify(sent)!==JSON.stringify(boardPref.sentRounds)){boardPref.sentRounds=sent;persistBoard()}
 }
 function playDaily(c){
   const same=boardScope==='same';
   if(c<0){openSkills();return}
-  const g=same||!result(state.g,c)?state.g:bank.findIndex((_,i)=>!result(i,c));
+  const g=same||!sectionDone(state.g,c)?state.g:ROUND_PLAN.findIndex((_,i)=>!sectionDone(i,c));
   state.skills=[c];
   goto(g<0?state.g:g,c);
-  if(result())retry();
+  if(sectionDone(state.g,c))askRestart();
 }
 function boardButton(marks){
   if(posting)return btn('noop','同步中…','outline','disabled');
@@ -118,12 +126,12 @@ function boardButton(marks){
 function rankAction(){
   const marks=dailyBest(),count=markCount(marks),total=overall(marks);
   const title='今日'+cats[state.c][0]+'最高 '+(marks[state.c]??'—')+' 分';
-  const progress=total===null?'已练 '+count+' / 4 科':'今日综合 '+total+' 分';
+  const progress=total===null?'已完成 '+count+' / 4 科':'今日综合 '+total+' 分';
   if(!onlineBoard)return personalStrip(title,progress);
-  let info=progress+' · '+(posting?'正在同步…':optedIn()?unsentSets().length?'等待同步':'已同步最高分':'单科即可上榜');
+  let info=progress+' · '+(posting?'正在同步…':optedIn()?unsentSets().length?'等待同步':count?'已同步最高分':'整轮完成后同步':'完成一科即可上榜');
   let cta=btn('jump-'+metricKeys[state.c],'查看'+cats[state.c][0]+'榜','outline');
   if(!optedIn()||posting||unsentSets().length)cta=boardButton(marks);
-  if(postError)info=optedIn()?'待同步 '+pendingCount()+' 题 · 将自动重试':postError;
+  if(postError)info=optedIn()?'待同步 '+pendingCount()+' 轮 · 将自动重试':postError;
   if(migratingBoard())info='榜单服务已更新 · 确认后补传今天的最高分';
   if(currentPref().leaving)info='退出尚未完成，请重试。';
   return '<div class="rankStrip"><span class="miniCup">'+ico('cup',22)+'</span><div><b>'+title+'</b><p>'+esc(info)+'</p></div>'+cta+'</div>';
@@ -135,11 +143,11 @@ function openJoin(){
   const nick=boardPref.alias||userAlias();
   dialog(migratingBoard()?'确认使用新榜单':'开启自动上榜',`<div class="joinForm">
     ${migratingBoard()?'<p class="moveNotice">榜单已切换至 '+boardService+'。确认后将用新身份重新提交今天的最佳作答，旧榜的名次不转移。此前的练习记录仍在本机。</p>':''}
-    <p>今天已练 <b>${n} 科</b>。${n===4?'四科综合 '+overall(marks)+' 分。':'补齐其余 '+(4-n)+' 科即可参加综合榜。'}</p>
+    <p>今天已完成 <b>${n} 科</b>。${n===4?'四科综合 '+overall(marks)+' 分。':'补齐其余 '+(4-n)+' 科即可参加综合榜。'}</p>
     <div class="joinMarks">${marks.map((x,i)=>x===null?'':'<span>'+cats[i][0]+'最高 <b>'+x+'</b></span>').join('')}</div>
     <label for="boardName">公开昵称</label><div class="aliasField"><input id="boardName" maxlength="10" autocomplete="off" value="${esc(nick)}">${btn('randomAlias',ico('shuffle',17)+'换一个','outline')}</div>
     <span class="small">2–10 个汉字、字母、数字或下划线，不可为纯数字。建议使用化名。</span>
-    <p class="joinNote">确认后，这台设备每天自动上榜，包括今天已答的题目。${isSupabase?'Fourbeat 通过 Supabase':'Fourbeat 云端服务'}临时接收各题最佳作答并重新评分，口语只发送转写，不上传录音。数据库不保存作答原文。请勿在回答中填写隐私信息。</p>
+    <p class="joinNote">确认后，今天已完成的整轮成绩和今后每天完成的成绩都会自动同步。${isSupabase?'Fourbeat 通过 Supabase':'Fourbeat 云端服务'}临时接收各组各科最高分对应的整轮答案并重新评分，口语只发送转写，不上传录音。数据库不保存作答原文。请勿在回答中填写隐私信息。</p>
     <p class="joinNote">所有访客都能看到昵称、名次、分数和组数。云端只保留北京时间今天和昨天的榜单，过期后自动清理，不影响本机练习记录。你可以随时关闭自动上榜并撤下今日成绩。身份保存在当前浏览器。</p>
     <div role="alert" id="joinError"></div>
     <div class="joinChoices">${btn('close','暂不上榜','outline')}${btn('commitBoard','确认开启','primary')}</div></div>`);
@@ -149,7 +157,7 @@ async function acceptBoard(){
   if(!/^[\u3400-\u9fffA-Za-z0-9_]{2,10}$/u.test(alias)||/^\d+$/.test(alias)){
     $('#joinError').textContent='昵称格式有误，可以点“换一个”生成昵称。';return;
   }
-  boardPref={alias,token:sameService()&&boardPref.token||deviceKey(),consent:true,version:4,endpoint:syncOrigin,day:boardDay(),sent:{}};
+  boardPref={alias,token:sameService()&&boardPref.token||deviceKey(),consent:true,version:4,endpoint:syncOrigin,day:boardDay(),sentRounds:{}};
   if(!persistBoard()){
     boardPref.consent=false;$('#joinError').textContent='浏览器当前无法保存上榜身份。请在允许本地存储的浏览器打开。';return;
   }
@@ -157,7 +165,7 @@ async function acceptBoard(){
   const marks=dailyBest();
   boardMetric=overall(marks)!==null?'overall':!markCount(marks)?metricKeys[state.c]:metricKeys[marks[state.c]!==null?state.c:marks.findIndex(x=>x!==null)];
   view='board';noteBoardActivity();leaderData=null;boardAddress();
-  if(!todaysSets().length){openBoard('today',boardMetric);toast('已开启自动上榜，答完题将自动同步。');return}
+  if(!todaysSets().length){openBoard('today',boardMetric);toast('已开启自动上榜，完成一科后自动同步。');return}
   await postSets();
 }
 function leaveDialog(){
@@ -170,8 +178,8 @@ function syncStatus(){
   if(migratingBoard())return '仅浏览 · 尚未授权新服务';
   if(!optedIn())return '仅浏览 · 开启后自动同步成绩';
   const n=pendingCount();
-  if(posting)return '正在同步 '+n+' 题…';
-  if(n)return '待同步 '+n+' 题 · 当天自动重试';
+  if(posting)return '正在同步 '+n+' 轮…';
+  if(n)return '待同步 '+n+' 轮 · 当天自动重试';
   if(listError)return '榜单未刷新 · 暂无待传成绩';
   return todaysSets().length?'今日最高分已同步':'自动上榜已开启';
 }
@@ -182,7 +190,7 @@ function syncNotice(){
     const saved=postError&&!leaving?(saving?' 本机记录已保留。':' 请保持页面打开。'):'';
     return '<div role="status" class="warnBoard statusBox"><div><b>'+heading+'</b><span>'+esc(message||'正在尝试撤下今日成绩。')+saved+'</span></div>'+btn('diagnoseBoard','检测连接','link')+'</div>';
   }
-  if(migratingBoard())return '<div class="moveNotice">榜单服务已更新为 '+boardService+'。'+(pendingCount()?'今天有 '+pendingCount()+' 题可补传，':'')+'请先确认使用新服务。</div>';
+  if(migratingBoard())return '<div class="moveNotice">榜单服务已更新为 '+boardService+'。'+(pendingCount()?'今天有 '+pendingCount()+' 轮可补传，':'')+'请先确认使用新服务。</div>';
   return '';
 }
 function boardFailure(code,message){
@@ -252,7 +260,7 @@ async function diagnoseBoard(){
   }
   paint();
   try{
-    await Promise.all([checkPracticePage(),apiBoard(),apiBoard({version:3,action:'list',scope:0,metric:'listening',page:0})].map(async(task,i)=>{
+    await Promise.all([checkPracticePage(),apiBoard(),apiBoard({version:4,action:'list',scope:0,metric:'listening',page:0})].map(async(task,i)=>{
       try{await task;results[i]={ok:true}}catch(e){results[i]={error:boardMessage(e)}}paint();
     }));
     const readOK=results[2].ok,frontOK=results[0].ok;
@@ -267,7 +275,7 @@ async function diagnoseBoard(){
   }finally{checkingBoard=false}
 }
 function listParams(){
-  return {version:3,metric:boardMetric,scope:boardScope==='same'?state.g+1:0,previous:boardScope==='previous',page:boardPage};
+  return {version:4,metric:boardMetric,scope:boardScope==='same'?state.g+1:0,previous:boardScope==='previous',page:boardPage};
 }
 async function fetchBoard(clear=false){
   if(!onlineBoard||posting)return;
@@ -293,7 +301,7 @@ async function postSets(hide=false){
   readParticipation();
   if((hide&&!currentPref().leaving&&!optedIn())||(!hide&&!optedIn()))return;
   if(typeof boardPref.token!=='string')return;
-  const sets=hide?[]:unsentSets().slice(0,16),historyLength=state.hist.length;
+  const sets=hide?[]:unsentSets().slice(0,roundBatchLimit),roundCount=state.rounds.length;
   if(!hide&&!sets.length){if(view==='board')fetchBoard();return}
   const token=boardPref.token,day=boardPref.day;
   if(hide){boardPref.consent=false;boardPref.leaving=true;persistBoard()}
@@ -301,10 +309,10 @@ async function postSets(hide=false){
   if(view==='board'){stopMedia();navbar();drawBoard()}
   updateStrip();
   try{
-    const data=await apiBoard(hide?{action:'hide',day,token,version:3}:{action:'join',day,token,sets,alias:boardPref.alias,...listParams()});
+    const data=await apiBoard(hide?{action:'hide',day,token,version:4}:{action:'join',day,token,sets,alias:boardPref.alias,...listParams()});
     resetWait();lastChecked=Date.now();listFailures=0;readParticipation();
     if(boardPref.day!==day||boardPref.token!==token||(!hide&&!optedIn())||(hide&&optedIn()))return;
-    if(hide){boardPref.sent={};boardPref.leaving=false;persistBoard();toast('已关闭自动上榜，今日成绩已撤下。')}
+    if(hide){boardPref.sentRounds={};boardPref.leaving=false;persistBoard();toast('已关闭自动上榜，今日成绩已撤下。')}
     else rememberMarks(data);
     if(view==='board'&&boardScope!=='previous'&&data.scope===listParams().scope&&boardMetric===data.metric&&data.page===boardPage)leaderData=data;
     else leaderData=null;
@@ -314,7 +322,11 @@ async function postSets(hide=false){
     posting=false;drawBoard();updateStrip();
     if(view==='board'&&!postError&&!leaderData)fetchBoard();
   }
-  if(!postError&&!hide&&optedIn()&&(sets.length===16||state.hist.length>historyLength)&&unsentSets().length){if(unsentSets()[0].group!==sets[0].group||state.hist.length>historyLength)postSets()}
+  // Drain queued packs after reconnecting, without looping if the server did not acknowledge a score.
+  if(!postError&&!hide&&optedIn()&&(sets.length===roundBatchLimit||state.rounds.length>roundCount)){
+    const next=unsentSets()[0];
+    if(next&&(next.group!==sets[0].group||state.rounds.length>roundCount))return postSets();
+  }
 }
 function boardAddress(){
   if(!webShare)return;
@@ -367,13 +379,14 @@ function boardScreen(){
   const marks=dailyBest(same?state.g:null,day,d?.mine);
   const points=[overall(marks),...marks],count=markCount(marks),label=metricName(boardMetric);
   const displayName=me?esc(me.alias):'';
+  const skill=metricKeys.indexOf(boardMetric),size=ROUND_PLAN[state.g][skill]?.length;
   let heroTitle=prev?'昨日'+label+'榜':same?'第 '+pad(state.g+1)+' 组 · '+label+'榜':'今日'+label+'榜';
   if(me)heroTitle=displayName+' · '+label+'榜第 '+me.rank+' 名';
   const nextMsg=me?(prev?'昨日':same?'本组':'今日')+label+' '+me.score+' 分 · 同分并列':
     prev?'查看上一天的最终排名':boardMetric==='overall'?
-    (count===4?'四科已完成，综合 '+points[0]+' 分。':count?'已练 '+count+' / 4 科，再练'+cats.filter((_,i)=>marks[i]===null).map(x=>x[0]).join('、')+'即可上综合榜。':
-    '每科取当天最高分，四科平均分计入综合榜。'):
-    (marks[metricKeys.indexOf(boardMetric)]!==null?'本机'+label+'最高 '+marks[metricKeys.indexOf(boardMetric)]+' 分。':'练一道'+label+'题即可参加，重做只取最高分。');
+    (count===4?'四科已完成，综合 '+points[0]+' 分。':count?'已完成 '+count+' / 4 科，再完成'+cats.filter((_,i)=>marks[i]===null).map(x=>x[0]).join('、')+'即可上综合榜。':
+    '听力、阅读各 6 题，口语、写作各 3 题。完成任一科即可参加单科榜。'):
+    (marks[skill]!==null?label+'最高 '+marks[skill]+' 分。':'做完 '+size+' 道'+label+'题，以整轮平均分上榜。');
   const metricTabs=boards.map((m,i)=>btn('metric-'+m,'<span>'+metricName(m)+'</span><b>'+(points[i]??'—')+'</b>','metricTab','aria-pressed="'+(boardMetric===m)+'" aria-label="'+metricName(m)+'榜"')).join('');
   let motivation=streakMessage();
   if(me&&!prev&&me.rank>1&&d.page===0&&me.rank<=31){
@@ -384,7 +397,7 @@ function boardScreen(){
   const bar=prev?btn('scope-today','回到今天','outline'):boardButton(marks);
   let rows='';
   if(!d)rows=listError||postError&&!loadingList?'<div class="quiet">暂时无法读取其他人的成绩。<br>上方分数来自本机记录。</div>':'<div role="status" class="quiet">'+(posting?'正在复核成绩…':'正在读取榜单…')+'</div>';
-  else if(!d.total)rows='<div class="noLeaders">'+ico('cup',31)+'<h3>'+(prev?'昨天没有人参加':'等待第一位上榜的同学')+'</h3><p>'+(prev?'今天再来试试吧。':boardMetric==='overall'?(same?'完成本组四科，和好友比较综合成绩。':'可以分时段、跨题组完成四科。'):'从一道'+label+'题开始，邀请朋友一起练。')+'</p></div>';
+  else if(!d.total)rows='<div class="noLeaders">'+ico('cup',31)+'<h3>'+(prev?'昨天没有人参加':'等待第一位上榜的同学')+'</h3><p>'+(prev?'今天再来试试吧。':boardMetric==='overall'?(same?'完成本组四科，和好友比较综合成绩。':'可以分时段、跨题组完成四科。'):'完成一轮'+label+'练习，邀请朋友一起比成绩。')+'</p></div>';
   else{
     const items=d.entries.map(r=>`<tr class="${r.self?'myRow':''}"><td><span class="place p${r.rank<4?r.rank:0}">${r.rank}</span></td><td><strong>${esc(r.alias)}</strong>${r.self?'<span class="selfTag">我</span>':''}</td>${same?'':'<td>'+r.count+' 组</td>'}<td><strong class="pointsVal">${r.score}</strong></td></tr>`).join('');
     rows=`<table class="ranking"><thead><tr><th>排名</th><th>昵称</th>${same?'':'<th>计分组数</th>'}<th>${boardMetric==='overall'?'综合分':'最高分'}</th></tr></thead><tbody>${items}</tbody></table>`;
@@ -410,17 +423,18 @@ function boardScreen(){
 
 function explainRanks(){
   dialog('每日榜单规则',`
-    <h3>选一科就能参加</h3>
-    <p>每天按北京时间 00:00 换榜，以上榜时的服务器日期为准。任选一科或多科，每科一题。首次点击“开启自动上榜”并确认昵称，之后在本浏览器每天自动同步。每天练一题就算打卡，打卡仅统计当前浏览器的记录。</p>
-    <h3>五个榜单独立排名</h3>
-    <p>听力、口语、阅读、写作各有一个单科榜。每科取当天所有题组和重做中的最高分，分数相同并列。拿到 0 分也算完成。</p>
-    <p>综合榜取当天四科最高分的平均值，四舍五入到整数。可以分时段、跨题组完成。比如听力 100、口语 82、阅读 100、写作 90，综合就是 93 分。少一科时先参加已练科目的榜单。</p>
+    <h3>完成一科就能上榜</h3>
+    <p>听力、阅读每轮各 6 题，口语、写作每轮各 3 题。任选一科或多科，同一题组中每做完一科，就按这轮各题首次得分的平均值计分，四舍五入到整数。例如阅读 4 题满分、2 题零分，这轮得 67 分。</p>
+    <p>单题重做只用于巩固，不能替换原分。想提高成绩，可以换组或重做整轮。每天提交一题就能在本机打卡。旧版单题记录仍可在本机查看，不计入新榜。</p>
+    <h3>每天按北京时间 00:00 换榜</h3>
+    <p>首次开启自动上榜并确认昵称后，本浏览器每天同步已完成的单科成绩。当天可以分时段练习，跨日后未完成的科目需重新做完一轮。上榜日期以服务器时间为准。</p>
+    <p>各单科榜取当日所有完整轮次中的最高分，0 分也算完成，同分并列。综合榜取当天四科最高分的平均值，四舍五入到整数。四科可以来自不同题组。比如听力 83、口语 82、阅读 67、写作 90，综合为 81 分。</p>
     <p>“同组”只比较当前题组的当日最高分，综合分也仅统计这一组。上方分数格显示个人成绩，点击切换公开榜单。题型和难度不同，练习分不代表正式考试成绩。</p>
     <h3>隐私与设备</h3>
     <p>上榜时服务器会复核选择、文本和口语转写，只保存匿名身份标记、昵称、日期、组号、分数与上榜状态等信息，不保存答案或录音。今日榜和昨日榜公开可见。关闭自动上榜会停传并在联网后撤下今日成绩。</p>
     <p>云端按北京时间保留今天和昨天两个自然日的榜单，更早的成绩自动清理，不影响本机练习记录。免登录身份保存在当前浏览器。更换设备或清除数据后可能无法管理此前的名次。</p>
     <h3>刷新与补传</h3>
-    <p>提交后立即更新自己的成绩。查看今日榜或同组榜时，页面在前台约每分钟刷新一次。连续 5 分钟没有操作会暂停刷新，回到页面或继续操作后恢复。昨日榜已结榜，可手动刷新。断网后保留本机记录，当天恢复连接并打开练习页面后自动补传。</p>`);
+    <p>完成一科后立即更新自己的成绩。查看今日榜或同组榜时，页面在前台约每分钟刷新一次。连续 5 分钟没有操作会暂停刷新，回到页面或继续操作后恢复。昨日榜已结榜，可手动刷新。断网后保留本机记录，当天恢复连接并打开练习页面后自动补传。</p>`);
 }
 function shareRanking(){
   const link=boardLink+'&metric='+boardMetric+'&scope='+boardScope;
@@ -455,9 +469,13 @@ function dayCheck(){
   activeDay=boardDay();readParticipation();resetWait();listError='';postError='';leaderData=null;
   if($('#boardName')&&modal.open)modal.close();
   if(view==='board')openBoard('today',boardMetric,true);
-  else if(!rec&&(view==='summary'||view==='practice'&&$('#roundRank')||view==='history')){
-    if(view==='summary')view='practice';
-    render(false);
+  else if(view==='history')render(false);
+  else if(view==='summary'||view==='practice'){
+    // A submission can reach this point just before the first timer tick of the new day.
+    if(view==='practice'&&result())return;
+    // An answered screen has no submit button. Leave live text, composition and recording intact.
+    if(!rec&&(view==='summary'||!$('#submit')))goto(state.g,state.c);
+    else toast('已换榜。当前作答会保留，今天需重新做完一轮。');
   }
 }
 function boardAfterSubmit(){

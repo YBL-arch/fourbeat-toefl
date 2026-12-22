@@ -23,23 +23,23 @@ function personalScreen(){
   const marks=dailyBest(null,day),n=markCount(marks),score=overall(marks);
   const label=prev?'昨日':'今日';
   const nav=[['today','今日'],['previous','昨日']].map(([a,t])=>btn('scope-'+a,t,boardScope===a?'chosen':'','aria-pressed="'+(boardScope===a)+'"')).join('');
-  const title=score!==null?label+'综合 '+score+' 分':n?label+'已练 '+n+' / 4 科':(prev?'昨天还没有记录':'今天，从一科开始');
-  const progress=prev?'回看昨天各科的最佳表现。':n===4?'四科已完成，可以换组挑战更高分。':n?'再练'+cats.filter((_,i)=>marks[i]===null).map(c=>c[0]).join('、')+'即可得到综合分。':'自由选科，重做时保留当日最高分。';
+  const title=score!==null?label+'综合 '+score+' 分':n?label+'已完成 '+n+' / 4 科':(prev?'昨日未完成整轮练习':'今天，从一科开始');
+  const progress=prev?'回看昨天各科的最佳表现。':n===4?'四科已完成，可以换组挑战更高分。':n?'再完成'+cats.filter((_,i)=>marks[i]===null).map(c=>c[0]).join('、')+'即可得到综合分。':'听力、阅读各 6 题，口语、写作各 3 题。完成一科即可生成成绩卡。';
   const actions=prev?btn('scope-today','回到今天','primary'):btn('skills','选择科目','primary')+(n?btn('scoreCard','生成打卡图','link'):'');
   const rows=cats.map(([zh,en,ic],i)=>{
-    const count=state.hist.filter(r=>r.c===i&&cnDate(r.date)===day).length;
-    return ' <div class="perRow">'+ico(ic,23)+'<b>'+zh+'</b><span>'+(count?'提交 '+count+' 次':'尚未练习')+'</span><strong>'+(marks[i]??'—')+'</strong>'+(prev?'':btn('race-'+i,count?'再练':'去练','outline'))+'</div>';
+    const count=state.rounds.filter(r=>r.c===i&&isBoardRound(r,day)).length;
+    return ' <div class="perRow">'+ico(ic,23)+'<b>'+zh+'</b><span>'+(count?'完成 '+count+' 轮':'未完成整轮')+'</span><strong>'+(marks[i]??'—')+'</strong>'+(prev?'':btn('race-'+i,count?'再练':'去练','outline'))+'</div>';
   }).join('');
   return `<section class="boardPane"><div class="topic"><div><h1>本机成绩</h1><span class="boardDate">${day} · 北京时间</span></div><div class="modeTabs">${nav}</div></div>
   <div class="boardHero"><div><h2>${title}</h2><p>${progress}</p><div class="heroBtns">${actions}</div></div>${trophy()}</div>
   <div class="streak">${ico('spark',17)}<span>${esc(streakMessage())}</span></div>
-  <div class="card ranks"><div class="relayHeading"><h3>${label}各科最高分</h3>${prev?"":btn("relay","群接龙榜","outline")}</div>${rows}<p class="small">每科取当天所有练习中的最高分。完成四科后，按最高分的平均值计算综合分，四舍五入到整数。</p><p class="small">当前使用本机版。成绩仅存在这个浏览器，群友可分享打卡图，或点击“复制成绩”后发到群里，再用群接龙榜汇总。清除浏览器数据或换设备后，记录可能无法找回。</p></div></section>`;
+  <div class="card ranks"><div class="relayHeading"><h3>${label}各科最高分</h3>${prev?"":btn("relay","群接龙榜","outline")}</div>${rows}<p class="small">每轮听力、阅读各 6 题，口语、写作各 3 题。每科做完一轮后，按各题首次得分的平均值计分。单题重做只用于巩固，可以换组或重做整轮提高成绩。四科完成后，按各科当日最高分的平均值计算综合分，四舍五入到整数。</p><p class="small">北京时间 00:00 换榜。跨日后，未完成的科目需重新做完一轮。旧版单题记录保留在本机，不计入新榜。</p><p class="small">当前使用本机版。成绩仅存在这个浏览器，群友可分享打卡图，或点击“复制成绩”后发到群里，再用群接龙榜汇总。清除浏览器数据或换设备后，记录可能无法找回。</p></div></section>`;
 }
 function scoreCard(){
   player?.pause();
   const day=boardDay(),marks=dailyBest(),n=markCount(marks),total=overall(marks);
   if(!n){
-    dialog('微信打卡',`<p>先完成一道题，就能生成今日成绩卡。卡片包含日期、练习进度和最高分，不会显示答案或录音。</p><p>如要邀请好友，请转发下载的原始 HTML 文件。建议先保存，再在电脑浏览器中打开。</p>${btn('close','去练习','primary')}`);
+    dialog('微信打卡',`<p>先完成一科，就能生成今日成绩卡。听力、阅读每轮各 6 题，口语、写作每轮各 3 题。卡片包含日期、已完成科目和各科最高分，不会显示答案或录音。</p><p>${webShare?"点击右上方“分享”即可邀请好友练习。":"可转发原始 HTML 文件邀请好友，建议先保存，再在电脑浏览器中打开。"}</p>${btn('close','去练习','primary')}`);
     return;
   }
   const text=relayLine(relayName(),day,marks);
@@ -68,7 +68,7 @@ function scoreCard(){
       line(cats[i][0],x+36,y+72,40);
       line(cats[i][1],x+138,y+70,29,muted,500);
       line(marks[i]??'—',x+35,y+185,87,marks[i]===null?'#c5b7c2':rose,800);
-      line(marks[i]===null?'未练':'最高分',x+364,y+178,30,muted,500,'right');
+      line(marks[i]===null?'未完成':'最高分',x+364,y+178,30,muted,500,'right');
     }
     line(streakMessage(),66,994,39,ink,700);
     line('北京时间  ·  本机练习成绩  ·  非 ETS 成绩',66,1081,31,muted,500);

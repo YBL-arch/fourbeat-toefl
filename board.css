@@ -217,3 +217,47 @@ nav{gap:30px}
 .checkRow span.checkFail{color:#965320;overflow-wrap:anywhere}
 .checkInfo{font-size:.92rem;line-height:1.7;color:#645c72}
 #checkEnd .joinChoices{margin-top:20px}
+
+/* One scored round per skill, with a touch-friendly question navigator. */
+.roundHead{border-bottom:1px solid var(--line);padding-bottom:17px;margin-bottom:20px;scroll-margin-top:20px}
+.roundLine,.roundHint,.taskTrack{display:flex;align-items:center;gap:10px}
+.roundLine,.roundHint{justify-content:space-between}
+.roundLine b{font-size:1.06rem;font-weight:650}
+.roundLine span,.roundHint{color:#726f80;font-size:.88rem}
+.roundLine strong{font-size:1.65rem;line-height:1.15;color:var(--deep);font-variant-numeric:tabular-nums}
+.roundLine small{font-size:.9rem}
+.roundHint{line-height:1.55}
+.roundHint .link{color:var(--deep);min-height:32px;padding:0 1px;font-size:.9rem}
+.taskTrack{margin:12px 0 10px;gap:9px}
+.taskTrack .step{height:40px;max-width:132px;flex:1;min-width:0;border-radius:10px;border:1px solid #e6e3eb;background:#f8f7fa;color:#686677;gap:5px;font-variant-numeric:tabular-nums}
+.step b{font-size:.95rem;font-weight:600}
+.step small{font-size:.78rem}
+.step svg{stroke-width:2.5}
+.step.ok,.verdict.ok{background:#e9f8f2;color:#117658;border-color:#c3e9da}
+.step.miss,.verdict.miss{background:#fff0eb;color:#ad491e;border-color:#f5d3bf}
+.step.part{background:#f2efff;color:#645099;border-color:#ddd7f4}
+.step[aria-pressed=true]{border-color:var(--pink);box-shadow:inset 0 0 0 .65px var(--pink)}
+.step.blank[aria-pressed=true]{color:#fff;background:var(--pink)}
+.verdict{display:grid;place-items:center;flex:none;width:46px;height:46px;border-radius:50%}
+.taskMark{color:var(--deep);background:var(--tint);border-radius:13px;padding:10px 14px;min-width:76px;text-align:center;flex:none}
+.taskMark b{display:block;font-size:1.12rem;margin-top:3px}
+.taskMark small{font-size:.8rem}
+.roundFoot .small{margin:0;color:var(--muted)}
+.report .taskTrack{margin:0 0 16px}
+.moreSeries{margin-top:18px}
+#roundRank:not(:empty)+.heading{margin-top:20px}
+@media(max-width:620px){
+  .roundHead{margin-bottom:16px;padding-bottom:13px}
+  .roundLine b{font-size:1rem}
+  .roundHint,.roundLine span,.roundFoot .small{font-size:.8rem}
+  .taskTrack{gap:6px;margin:10px 0 8px}
+  .taskTrack .step{gap:3px;height:40px}
+  .roundFoot .primary{min-width:104px;padding:0 14px}
+  .taskMark{padding:8px;min-width:65px}
+}
+@media(max-width:365px){
+  .taskTrack{gap:4px}
+  .taskTrack .step{gap:2px;border-radius:8px}
+  .step small{font-size:.69rem}
+  .roundFoot .outline{padding:0 9px}
+}

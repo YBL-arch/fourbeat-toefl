@@ -33,31 +33,60 @@ const cats=[['听力','Listening','listen'],['口语','Speaking','speak'],['阅�
 const $=sel=>document.querySelector(sel),esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 const pad=n=>String(n).padStart(2,'0'),time=n=>pad(Math.floor(n/60))+':'+pad(Math.floor(n%60));
 const avg=arr=>Math.round(arr.reduce((x,y)=>x+y,0)/arr.length);
-const storageKey='fourbeat.portable.v1:'+practiceId;
-let state={g:0,c:0,drafts:{},results:{},redo:{},saved:[],hist:[],times:{},speed:1,mute:false};
-try{Object.assign(state,JSON.parse(localStorage.getItem(storageKey)||'{}'))}catch{}
+const storageKey='fourbeat.rounds.v2:'+practiceId;
+let state={g:0,c:0,p:0,drafts:{},results:{},redo:{},saved:[],hist:[],times:{},speed:1,mute:false,runs:{},rounds:[]};
+try{
+  const existing=localStorage.getItem(storageKey);
+  if(existing)Object.assign(state,JSON.parse(existing));
+  else{
+    // Keep question IDs stable for past answers, audio files, bookmarks and error review.
+    const old=JSON.parse(localStorage.getItem('fourbeat.portable.v1:'+practiceId)||'{}');
+    for(const prop of ['results','saved','hist','speed','mute','skills'])if(old[prop]!=null)state[prop]=old[prop];
+    for(const [k,v] of Object.entries(old.drafts||{})){
+      const [id,c]=k.split('-').map(Number),g=ROUND_PLAN.findIndex(row=>row[c]?.includes(id));
+      if(g>=0)state.drafts[[g,c,ROUND_PLAN[g][c].indexOf(id)].join('-')]=v;
+    }
+  }
+}catch{}
 let view='practice',filter='all',player=null,rec=null,saving=true,playbacks={},toastTimer;
-const key=(g=state.g,c=state.c)=>g+'-'+c;
-const query=(g=state.g,c=state.c)=>bank[g][c];
+const sectionKey=(g=state.g,c=state.c)=>g+'-'+c;
+const key=(g=state.g,c=state.c,p=state.p)=>[g,c,p].join('-');
+const sectionIds=(g=state.g,c=state.c)=>ROUND_PLAN[g][c];
+const itemId=()=>sectionIds()[state.p];
+const taskKey=()=>sectionKey(itemId(),state.c);
+const query=(g=itemId(),c=state.c)=>bank[g][c];
+const totalTasks=skills=>skills.reduce((n,c)=>n+sectionIds(state.g,c).length,0);
 const allSkills=[0,1,2,3],shortSkills='lsrw';
 const skillQuery=new URLSearchParams(location.search).get('skills');
 const selectedFromLink=skillQuery&&/^[lsrw]{1,4}$/.test(skillQuery)?allSkills.filter(i=>skillQuery.includes(shortSkills[i])):[];
 const savedSkills=allSkills.filter(i=>Array.isArray(state.skills)&&state.skills.includes(i));
 state.skills=selectedFromLink.length?selectedFromLink:savedSkills.length?savedSkills:allSkills.slice();
 const included=(skills=state.skills)=>skills.map(i=>cats[i][0]).join('、');
-const result=(g=state.g,c=state.c)=>{
-  const r=state.results[key(g,c)];
-  return !state.redo[key(g,c)]&&r&&cnDate(r.date)===boardDay()?r:null;
-};
-const completed=g=>state.skills.filter(i=>result(g,i)).length;
-for(const k of Object.keys(state.results))if(!state.redo[k])delete state.drafts[k];
+function runAt(g=state.g,c=state.c){
+  const run=state.runs[sectionKey(g,c)];
+  return run?.day===boardDay()?run:null;
+}
+function newRun(){
+  return state.runs[sectionKey()]={day:boardDay(),items:sectionIds().map(()=>null),review:{}};
+}
+const answered=(g,c)=>runAt(g,c)?.items.filter(i=>i!=null).length||0;
+const sectionDone=(g=state.g,c=state.c)=>answered(g,c)===sectionIds(g,c).length;
+const sectionData=(g=state.g,c=state.c)=>runAt(g,c)?.items.map(i=>i==null?null:state.hist[i])||sectionIds(g,c).map(()=>null);
+const sectionScore=(g=state.g,c=state.c)=>sectionDone(g,c)?avg(sectionData(g,c).map(r=>r.grade.score)):null;
+const completed=g=>state.skills.filter(i=>sectionDone(g,i)).length;
+const firstBlank=(g,c)=>Math.max(0,runAt(g,c)?.items.findIndex(i=>i==null)??0);
+function result(){
+  const run=runAt(),p=state.p;
+  if(!run||state.redo[key()]||run.items[p]==null)return null;
+  return state.hist[run.review[p]??run.items[p]];
+}
 let choosing=[];
 function openSkills(){
   player?.pause();
   choosing=state.skills.slice();
   dialog('选择科目',`<div class="chooseHeader"><span id="chooseCount" aria-live="polite"></span><div>${btn('selectAll','全选','link')}${btn('selectNone','清空','link')}</div></div>
-    <div class="chooseGrid">${cats.map(([name,en,ic],i)=>btn('skill-'+i,ico(ic,23)+'<span><b>'+name+'</b><small>'+en+'</small></span><i>'+ico('check',14)+'</i>','chooseCard','aria-pressed="false"')).join('')}</div>
-    <p class="chooseHint">每科一题。切换科目会保留草稿和已提交的成绩。${onlineBoard?"单科也能上榜。":"成绩保存在当前浏览器。"}</p>
+    <div class="chooseGrid">${cats.map(([name,en,ic],i)=>btn('skill-'+i,ico(ic,23)+'<span><b>'+name+'</b><small>'+en+' · '+sectionIds(state.g,i).length+' 题</small></span><i>'+ico('check',14)+'</i>','chooseCard','aria-pressed="false"')).join('')}</div>
+    <p class="chooseHint">每科独立计分，答完一科取本轮均分。当天可切科续练，北京时间零点重新开始。${onlineBoard?"单科也能上榜。":"成绩保存在当前浏览器。"}</p>
     ${btn('applySkills','开始练习','primary','id="applySkills"')}`);
   paintSkills();
 }
@@ -66,7 +95,7 @@ function paintSkills(){
   $('#chooseCount').textContent=n?'已选 '+n+' / 4 科':'请至少选一科';
   document.querySelectorAll('.chooseCard').forEach((el,i)=>el.setAttribute('aria-pressed',String(choosing.includes(i))));
   $('#applySkills').disabled=!n;
-  $('#applySkills').textContent=n?'开始练习 · '+n+' 科':'开始练习';
+  $('#applySkills').textContent=n?'开始练习 · '+n+' 科 '+totalTasks(choosing)+' 题':'开始练习';
 }
 function handleSkills(act,i){
   if(act==='skills'){openSkills();return true}
@@ -75,7 +104,7 @@ function handleSkills(act,i){
     state.skills=choosing.slice().sort();
     modal.close();
     const c=state.skills.includes(state.c)&&!result()&&state.drafts[key()]!=null?state.c:firstOpen(state.g);
-    goto(state.g,c);
+    goto(state.g,c,c===state.c&&!result()?state.p:undefined);
     return true;
   }
   if(act==='selectAll')choosing=allSkills.slice();
@@ -100,30 +129,30 @@ function dialog(title,html){
 }
 function help(){
   dialog('练习与评分说明',`
-    <p>点击“选择科目”，听说读写任选一到四科，每科一题。${bank.length} 组共 ${bank.length*4} 道练习，轮换新版 TOEFL iBT 的 12 种任务。点击组号可按题型、练习阶段或未练状态筛选。第 25 组起为新增原创题，难度由编辑标注，未按考试分数校准。</p>
+    <p>可单练或组合练习。每组听力、阅读各 6 题，口语、写作各 3 题，四科共 18 题，覆盖 12 种任务。共 288 道原创仿题，编成 24 组。前 12 组听读题互不重复，后 12 组听读重新组合，口语和写作继续换新题。点击组号可选题型。</p>
     <h3>练习分怎么算</h3>
-    <p>每题满分 100，本组报告取已选各科最近一次得分的平均值。选择、拼写和组句按参考答案判分。第 1 至 24 组的补词练习为单空，第 25 组起的补词练习每段 10 空，每空 10 分。复述按单句计分，第 25 组起可连练同一场景的 7 句复述或 4 道访谈题。组句采用指定语序。练习允许回放和重做，不模拟自适应考试，不换算 ETS 分数。</p>
+    <p>每题即时反馈。每科答完后，取本轮各题首次提交分数的平均值，四舍五入到整数。比如听力答对 4/6，得 67 分。补词每段算一题，十空题每空 10 分。单题重练只更新错题本和记录，想提高成绩可重练整科或换组。报告按所选科目等权平均。练习不模拟自适应考试，不能换算 ETS 分数。</p>
     <p><b>听后复述</b>　用英文转写与原句的词级编辑距离计算匹配率，忽略大小写和标点。可先回听并修改转写。无法据此判断发音、重音和语调。</p>
     <p><b>面试和写作</b>　按主题词、要点、论证线索、篇幅、重复度或格式做规则估分。过短、照抄或离题会限制得分。可接受的同义表达也可能漏判。请对照范例检查语意、语法和论证质量。</p>
     <h3>录音和记录</h3>
     <p>允许麦克风后可录音回放。录音时页面会根据音量估算停顿，仅供回听参考。若浏览器提供英文语音识别，音频可能由浏览器厂商的在线服务处理。也可以跳过录音，手动输入英文。录音仅供本页临时回放，刷新后清除。作答、分数和收藏保留在当前浏览器。</p>
     <p>题目链接不含作答。成绩卡只含日期、得分和练习进度。答题记录保留在这台设备的当前浏览器。错题本收录最近一次低于 80 分的题目和主动收藏。重做后更新最近分数，练习记录保留历史提交。</p>
     ${onlineBoard?`<h3>每日榜单</h3>
-    <p>自愿参加。本浏览器首次确认后，每天按题自动上传当日最佳作答给 Fourbeat 云端复核，可随时关闭。单科取当日最高分，综合取四科当日最高分的平均值，可分组完成。公开榜单只显示昵称、成绩、组数与名次，服务器不保存作答原文。可在每日榜单退出当天排名。</p>`:`<h3>本机成绩</h3><p>以北京时间自然日统计各科最高分，凑齐四科后显示综合均分。你可以保存成绩卡，发给朋友。也可在“今日成绩”中粘贴群友分享的打卡文字，按昵称生成群接龙榜。当前版本不会将成绩上传到公共榜单。</p>`}
+    <p>自愿参加。本浏览器首次确认后，每科完成后自动上传该组当日最佳整轮作答给 Fourbeat 云端复核，可随时关闭。单科取当日最高分，综合取四科当日最高分的平均值，可分组完成。公开榜单只显示昵称、成绩、组数与名次，服务器不保存作答原文。可在每日榜单退出当天排名。</p>`:`<h3>本机成绩</h3><p>以北京时间自然日统计各科最高分，凑齐四科后显示综合均分。你可以保存成绩卡，发给朋友。也可在“今日成绩”中粘贴群友分享的打卡文字，按昵称生成群接龙榜。当前版本不会将成绩上传到公共榜单。</p>`}
     <h3>材料依据</h3>
     <p>本练习根据 2026 年新版托福题型和机经情境编写。音频采用合成语音，题目为非官方仿题。</p>
     <div class="links"><a href="https://www.ets.org/toefl/test-takers/ibt/about/content.html" target="_blank" rel="noopener">ETS 考试结构</a><a href="https://www.ets.org/pdfs/toefl/toefl-ibt-test-overview.pdf" target="_blank" rel="noopener">ETS 题型与评分指南</a></div>`);
 }
-const seriesBands=[['全部练习',0,bank.length],['新增题组',24,bank.length],['原有练习',0,24],['巩固',24,36],['进阶',36,48],['挑战',48,bank.length]];
+const seriesBands=[['全部练习',0,ROUND_PLAN.length],['听读首轮',0,12],['听读复练',12,ROUND_PLAN.length]];
 let filterBand=0,filterType='',onlyNew=false;
 function pick(){
   player?.pause();
-  const ranges=seriesBands.filter(([,a,b])=>a<bank.length&&b>a);
+  const ranges=seriesBands.filter(([,a,b])=>a<ROUND_PLAN.length&&b>a);
   const types=cats.map(([label],i)=>'<optgroup label="'+label+'">'+[...new Set(bank.map(row=>row[i].type))].map(t=>'<option value="'+t+'">'+names[t][1]+'</option>').join('')+'</optgroup>').join('');
   dialog('选择练习组',`<div class="bankFilters">
-    <select id="pickBand" aria-label="按题组范围筛选">${ranges.map(([t,a,b],n)=>'<option value="'+n+'">'+t+' '+pad(a+1)+'–'+pad(Math.min(bank.length,b))+'</option>').join('')}</select>
+    <select id="pickBand" aria-label="按题组范围筛选">${ranges.map(([t,a,b],n)=>'<option value="'+n+'">'+t+' '+pad(a+1)+'–'+pad(Math.min(ROUND_PLAN.length,b))+'</option>').join('')}</select>
     <select id="pickType" aria-label="按题型筛选"><option value="">全部题型</option>${types}</select>
-    <div><label><input type="checkbox" id="onlyNew">只看未练</label><span id="pickCount" aria-live="polite"></span></div>
+    <div><label><input type="checkbox" id="onlyNew">只看未完成</label><span id="pickCount" aria-live="polite"></span></div>
     </div><div class="picker" id="pickList"></div>`);
   $('#pickBand').value=String(filterBand);$('#pickType').value=filterType;$('#onlyNew').checked=onlyNew;
   for(const id of ['pickBand','pickType','onlyNew'])$('#'+id).onchange=drawPicks;
@@ -133,26 +162,28 @@ function drawPicks(){
   filterBand=Number($('#pickBand').value);filterType=$('#pickType').value;onlyNew=$('#onlyNew').checked;
   const [,a,b]=seriesBands[filterBand]||seriesBands[0];
   const cards=[];
-  bank.forEach((row,i)=>{
+  ROUND_PLAN.forEach((row,i)=>{
     if(i<a||i>=b)return;
-    const subject=row.findIndex(q=>q.type===filterType);
+    const subject=row.findIndex((ids,c)=>ids.some(id=>bank[id][c].type===filterType));
     if(filterType&&subject<0)return;
-    const focus=subject>=0?subject:state.skills.length===1?state.skills[0]:-1;
-    const columns=focus>=0?[focus]:state.skills;
-    const done=columns.filter(c=>state.results[key(i,c)]).length;
-    if(onlyNew&&done===columns.length)return;
-    const q=row[focus];
-    const title=q?q.series?q.series+' · '+q.step+'/'+q.steps:q.title:columns.map(c=>names[row[c].type][1]).join(' · ');
-    const hint=q?names[q.type][1]+' · '+q.skill:'';
-    cards.push(btn('pick-'+i+(focus>=0?'-'+focus:''),'<b>第 '+pad(i+1)+' 组</b><span>'+(done===columns.length?'已练':done?done+' / '+columns.length:'未练')+'</span><small>'+esc(title)+'</small>'+(hint?'<small class="muted">'+esc(hint)+'</small>':''),'pick'+(i===state.g?' picked':'')));
+    const columns=subject>=0?[subject]:state.skills;
+    const c=subject>=0?subject:firstOpen(i);
+    const ids=row[c],matches=ids.map((id,p)=>p).filter(p=>query(ids[p],c).type===filterType);
+    const p=subject<0?firstBlank(i,c):matches.find(p=>runAt(i,c)?.items[p]==null)??matches[0];
+    const q=query(ids[p],c);
+    const done=columns.reduce((n,s)=>n+answered(i,s),0),count=totalTasks(columns);
+    if(onlyNew&&(subject>=0?matches.every(j=>runAt(i,c)?.items[j]!=null):done===count))return;
+    const title=columns.length>1?columns.map(s=>cats[s][0]+' '+row[s].length).join(' · '):names[q.type][1]+' · '+q.skill;
+    const hint=(i<12?'听读首轮':'听读复练')+(columns.length===1?' · 第 '+(p+1)+' 题':'');
+    cards.push(btn('pick-'+i+'-'+c+'-'+p,'<b>第 '+pad(i+1)+' 组</b><span>'+(done===count?'已完成':done+' / '+count+' 题')+'</span><small>'+esc(title)+'</small><small class="muted">'+hint+'</small>','pick'+(i===state.g?' picked':'')));
   });
-  $('#pickCount').textContent=cards.length+' 组 · '+(filterType?'点击进入该题':'按所选科目统计');
+  $('#pickCount').textContent=cards.length+' 组 · '+(filterType?'点击直达该题型':'今日进度');
   $('#pickList').innerHTML=cards.join('')||'<div class="bankEmpty">这个范围内没有匹配的练习。'+btn('resetPick','查看全部','link')+'</div>';
 }
 function speakSeries(q){
   if(!q.series)return '';
-  const start=state.g-q.step+1;
-  return '<div class="seriesLine"><b>'+esc(q.series)+'</b><span>'+q.step+' / '+q.steps+'</span><div>'+Array.from({length:q.steps},(_,i)=>btn('visit-'+(start+i)+'-1',i+1,'seriesStep','aria-label="第 '+(i+1)+(q.type==='repeat'?' 句':' 问')+'" aria-pressed="'+(q.step===i+1)+'"'+(state.results[key(start+i,1)]?' data-done="yes"':''))).join('')+'</div></div>';
+  const start=itemId()-q.step+1;
+  return '<div class="seriesLine"><b>跨组连练 · '+esc(q.series)+'</b><span>'+q.step+' / '+q.steps+'</span><div>'+Array.from({length:q.steps},(_,i)=>btn('visit-'+(start+i)+'-1',i+1,'seriesStep','aria-label="第 '+(i+1)+(q.type==='repeat'?' 句':' 问')+'" aria-pressed="'+(q.step===i+1)+'"'+(state.results[sectionKey(start+i,1)]?' data-done="yes"':''))).join('')+'</div></div>';
 }
 function navbar(){
   $('#help').innerHTML=ico('circle',22);
@@ -169,10 +200,10 @@ setInterval(timer,1000);
 window.addEventListener('pagehide',()=>{save();stopMedia()});
 function topBlock(){
   return `<div class="topic"><div class="flex"><h1>自由练习</h1>${btn('picker','第 '+pad(state.g+1)+' 组 '+ico('down',16),'groupBtn','aria-label="选择练习组，第 '+(state.g+1)+' 组"')}</div><div class="flex controls">${btn('skills','<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M3 7h4m6 0h8M3 17h9m6 0h3"/><circle cx="10" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></svg>选择科目','skillBtn switch','aria-haspopup="dialog"')}<span class="timer"  title="本组累计答题时间">${ico('clock',19)}<span id="timer">${time(state.times[state.g]||0)}</span></span>${btn('shuffle',ico('shuffle',17)+'换一组','outline switch')}</div></div>
-  <div class="tabs" style="grid-template-columns:repeat(${state.skills.length},minmax(0,1fr))" role="group" aria-label="切换考试科目">${state.skills.map(i=>{const [zh,en,ic]=cats[i];return btn('tab-'+i,`${ico(ic,23)}<b>${zh}</b><span>${en}</span><i class="${result(state.g,i)?'done':''}">${result(state.g,i)?ico('check',13):''}</i>`,'tab'+(state.c===i?' on':''),'aria-pressed="'+(state.c===i)+'"')}).join('')}</div>`;
+  <div class="tabs" style="grid-template-columns:repeat(${state.skills.length},minmax(0,1fr))" role="group" aria-label="切换考试科目">${state.skills.map(i=>{const [zh,en,ic]=cats[i];return btn('tab-'+i,`${ico(ic,23)}<b>${zh}</b><span>${answered(state.g,i)} / ${sectionIds(state.g,i).length} 题</span><i class="${sectionDone(state.g,i)?'done':''}">${sectionDone(state.g,i)?ico('check',13):''}</i>`,'tab'+(state.c===i?' on':''),'aria-pressed="'+(state.c===i)+'"')}).join('')}</div>`;
 }
 function audioPanel(){
-  const id=(state.c?'s':'l')+state.g;
+  const id=(state.c?'s':'l')+itemId();
   const [dur,bars]=wave[id];
   const waveform=bars.map((h,i)=>'<i style="height:'+Math.max(8,h)+'%"></i>').join('');
   return `<div class="player">
@@ -198,7 +229,7 @@ function box(placeholder,short=false){
 function micPanel(q){
   const repeat=q.type==='repeat';
   return audioPanel()+`<h3 class="prompt voice">${repeat?'Listen carefully. Then repeat exactly what you heard.':esc(q.prompt)}</h3>
-    <div class="recordRow">${btn('record',ico('speak')+(playbacks[key()]?'重新录音':'开始录音'),'outline record','id="record"')}<span id="recTime">${time(0)}</span><span class="muted">建议 ${repeat?(wave['s'+state.g][0]<5?8:12):45} 秒</span></div>
+    <div class="recordRow">${btn('record',ico('speak')+(playbacks[key()]?'重新录音':'开始录音'),'outline record','id="record"')}<span id="recTime">${time(0)}</span><span class="muted">建议 ${repeat?(wave['s'+itemId()][0]<5?8:12):45} 秒</span></div>
     <div id="replay">${playbacks[key()]?'<audio controls src="'+playbacks[key()]+'"></audio>':''}</div>
     <p class="small" id="recMsg">无法录音时可直接输入英文，或在浏览器中打开。自动转写可能使用浏览器的在线语音服务。</p>
     ${box(repeat?'输入或校对你复述的英文句子…':'输入或校对你的英文回答…',true)}`;
@@ -232,7 +263,7 @@ function reading(q){
   return '<article lang="en" class="passage">'+esc(q.passage)+'</article>'+choices(q);
 }
 function sentence(q){
-  const arr=draft(),seq=q.parts.map((_,i)=>i).sort((i,j)=>Math.sin((state.g+8)*(i+2))-Math.sin((state.g+8)*(j+2)));
+  const arr=draft(),seq=q.parts.map((_,i)=>i).sort((i,j)=>Math.sin((itemId()+8)*(i+2))-Math.sin((itemId()+8)*(j+2)));
   if(seq.every((x,i)=>x===i))seq.push(seq.shift());
   return `<p class="instruction">点击词块组成完整句子，点选已放入的词块可撤回。</p>
   <article class="passage" lang="en">${esc(q.context)}</article>
@@ -267,7 +298,7 @@ function gradeBlock(q,data,current=true){
   const prompt=q.type==='repeat'?q.prompt:q.type==='cloze'?q.passage.replace(/\{\{.*?\}\}/,q.prefix+'____'):q.prompt||q.context;
   const source=q.lines?transcript(q):q.passage||q.peers||q.points?'<details><summary>查看题目材料</summary><article class="passage" lang="en">'+esc(q.passage?q.passage.replace(/\{\{(.*?)\}\}/,'$1'):q.context)+' '+esc((q.points||q.peers||[]).map(p=>p.label||p.text).join(' '))+'</article></details>':'';
   return `<div class="feedback">
-   <div class="gradeTop"><div class="bigscore ${r.score>=80?'good':''}">${r.score}<small> / 100</small></div><div><h3>${esc(r.head)}</h3><span class="muted">${approx?'规则估分':oral?'转写匹配率':'练习得分'} · ${esc(q.skill)}</span></div></div>
+   <div class="gradeTop">${q.choices||q.type==='sentence'||(q.type==='cloze'&&!q.prefixes)?'<span class="verdict '+(r.score===100?'ok':'miss')+'">'+ico(r.score===100?'check':'close',24)+'</span>':'<div class="taskMark"><small>本题</small><b>'+r.score+' 分</b></div>'}<div><h3>${esc(r.head)}</h3><span class="muted">${approx?'规则估分':oral?'转写匹配率':'本题解析'} · ${esc(q.skill)}</span></div></div>
    ${rows}
    ${current&&(q.lines||oral)?audioPanel():''}
    ${q.prefixes?reviewGaps(q,answer):'<p class="resultPrompt" lang="en">'+esc(prompt)+'</p>'+ans}
@@ -280,38 +311,59 @@ function gradeBlock(q,data,current=true){
    ${r.sample&&q.type!=='repeat'?'<details '+(q.type==='sentence'?'open':'')+'><summary>'+(q.type==='sentence'?'参考语序':'参考范例')+'</summary><div lang="en" class="passage">'+esc(r.sample)+'</div></details>':''}
    <p class="small">${cats[data.c][0]} · 情境改编练习${oral?' · 仅分析文字，不评发音':''}${approx?' · 关键词可能漏判同义表达':''}</p></div>`;
 }
+function progressButtons(c,report=false){
+  return '<div class="taskTrack" role="group" aria-label="'+cats[c][0]+'题号">'+sectionData(state.g,c).map((r,p)=>{
+    const score=r?.grade.score,flag=!r?'blank':score===100?'ok':score===0?'miss':'part';
+    const label='第 '+(p+1)+' 题，'+(r?'计分 '+score+' 分':'未提交');
+    const mark=flag==='blank'?'':flag==='ok'?ico('check',14):flag==='miss'?ico('close',14):'<small>'+score+'</small>';
+    return btn('step-'+c+'-'+p,'<b>'+(p+1)+'</b>'+mark,'step '+flag,'aria-label="'+label+'" title="'+label+'" aria-pressed="'+(!report&&state.c===c&&state.p===p)+'"');
+  }).join('')+'</div>';
+}
+function roundHeader(){
+  const {g,c,p}=state,done=sectionDone(),n=sectionIds().length,k=answered(g,c);
+  const again=runAt()?.items[p]!=null&&(state.redo[key()]||runAt().review[p]!=null);
+  const label=done?'<strong>'+sectionScore()+' <small>分</small></strong>':'<span>已答 '+k+' 题</span>';
+  const note=again?'单题重练不改分，本轮此题计 '+state.hist[runAt().items[p]].grade.score+' 分。':done?'本轮按每题首次作答取平均。':k?'还差 '+(n-k)+' 题出分，每题只计首次作答。':'答完 '+n+' 题取均分，当天可分次练习。';
+  return `<div class="roundHead">
+    <div class="roundLine"><b>${cats[c][0]} · ${done?'本轮得分':'第 '+(p+1)+' / '+n+' 题'}</b>${label}</div>
+    ${progressButtons(c)}
+    <div class="roundHint"><span>${note}</span>${done?btn('restart','重练整科','link'):result()?btn('next','下一题 →','link'):''}</div>
+  </div>`;
+}
 function showQ(){
-  const q=query(),r=result(),finished=completed(state.g)===state.skills.length,bookmarked=state.saved.includes(key());
+  const q=query(),r=result(),done=sectionDone(),finished=completed(state.g)===state.skills.length,bookmarked=state.saved.includes(taskKey());
   const item=r?gradeBlock(q,r):[()=>audioPanel()+choices(q),()=>micPanel(q),()=>reading(q),()=>writing(q)][state.c]();
+  const next=btn('next',finished?'查看本组报告':done?'下一科':'下一题','primary');
   return topBlock()+`<section class="card">
+    ${roundHeader()}
+    ${done?'<div id="roundRank">'+rankAction()+'</div>':''}
     <div class="heading"><h2 lang="en">${names[q.type][0]}</h2><span class="tag">${names[q.type][1]}</span>${btn('mark',ico('mark',22),'square bookmark'+(bookmarked?' marked':''),'aria-label="'+(bookmarked?'取消收藏':'收藏本题')+'" aria-pressed="'+bookmarked+'" title="'+(bookmarked?'取消收藏':'收藏本题')+'"')}</div>
-    ${r&&finished?'<div id="roundRank">'+rankAction()+'</div>':''}
-    ${speakSeries(q)}
     <div class="item" id="question">${item}</div>
-    ${q.series&&r&&q.step<q.steps?'<div class="followSeries">'+btn('visit-'+(state.g+1)+'-1','继续'+q.series+' · '+(q.type==='repeat'?'下一句':'下一问')+' →','link')+'</div>':''}
-    ${r&&!finished?'<div id="roundRank">'+rankAction()+'</div>':''}
-    <div class="foot"><div class="progress"><span class="ticks">${state.skills.map(i=>'<i class="'+(result(state.g,i)?'complete':state.c===i?'current':'')+'"></i>').join('')}</span><span>已完成 ${completed(state.g)} / ${state.skills.length}</span></div>
-    <div class="flex">${r?btn('retry',ico('redo',17)+'重做','outline')+btn(finished?'summary':'next',finished?'查看本组报告':'下一题','primary'):btn('submit','提交答案','primary','id="submit" '+(canSubmit()?'':'disabled'))}</div></div>
+    <div class="foot roundFoot">${r?btn('retry',ico('redo',17)+'单题重练','outline')+next:
+        (runAt()?.items[state.p]!=null?btn('cancelRetry','退出重练','outline'):'<span class="small">本题提交后显示解析</span>')+btn('submit','提交答案','primary','id="submit" '+(canSubmit()?'':'disabled'))}</div>
+    ${q.series?'<details class="moreSeries"><summary>同一场景的其他口语题</summary>'+speakSeries(q)+'</details>':''}
   </section>`;
 }
 function summary(){
   if(completed(state.g)!==state.skills.length){view='practice';return showQ()}
-  const scores=state.skills.map(i=>result(state.g,i).grade.score),lowest=Math.min(...scores);
-  const low=state.skills[scores.indexOf(lowest)],q=query(state.g,low);
-  const nextAdvice=['换一组，只听一遍，记下说话人的目的和关键细节。','换一组，录音后回听，检查是否漏词或有过长的停顿。','换一组，先定位原文依据，再说明为什么要排除其他选项。','换一组，完成后重点检查语序、主谓一致和时态。'][low];
+  const scores=state.skills.map(i=>sectionScore(state.g,i)),lowest=Math.min(...scores);
+  const low=state.skills[scores.indexOf(lowest)];
+  const focus=sectionData(state.g,low).reduce((a,b)=>b.grade.score<a.grade.score?b:a);
+  const q=query(focus.g,low);
   return `<div class="topic"><h1>本组报告</h1>${btn('picker','第 '+pad(state.g+1)+' 组 '+ico('down',16),'groupBtn')}</div>
-    <section class="card report"><div class="gradeTop"><div class="bigscore">${avg(scores)}<small> / 100</small></div><div><h3>${scores.length===1?cats[low][0]+"练习分":"所选科目均分"}</h3><span class="muted">累计用时 ${time(state.times[state.g]||0)} · 已完成 ${scores.length} 题</span></div></div>
+    <section class="card report"><div class="gradeTop"><div class="bigscore">${avg(scores)}<small> / 100</small></div><div><h3>${scores.length===1?cats[low][0]+"本轮得分":"所选科目均分"}</h3><span class="muted">累计用时 ${time(state.times[state.g]||0)} · 已完成 ${totalTasks(state.skills)} 题</span></div></div>
     <div id="roundRank">${rankAction()}</div>
-    ${state.skills.map((i,j)=>'<div class="skillRow">'+ico(cats[i][2],22)+'<b>'+cats[i][0]+'</b><span>'+esc(query(state.g,i).skill)+'</span><strong>'+scores[j]+'</strong>'+btn('tab-'+i,'复盘','outline')+'</div>').join('')}
-    <div class="advice"><h4>${ico('idea',18)}${lowest<100?'建议先练'+cats[low][0]+' · '+esc(q.skill):'这组已完成'}</h4><p>${lowest<100?esc(result(state.g,low).grade.focus):nextAdvice}</p></div>
-    <p class="small">报告按本组所选科目的最近一次作答计算。${onlineBoard?"每日榜单按当天最高分排名。":"今日成绩按当天最高分统计。"}练习分无法换算为 ETS 成绩。</p>
+    <p class="small">点击题号复盘本轮首次答案。✓ 表示满分，× 表示未得分，数字标注部分得分。</p>
+    ${state.skills.map((i,j)=>'<div class="skillRow">'+ico(cats[i][2],22)+'<b>'+cats[i][0]+'</b><span>'+sectionIds(state.g,i).length+' 题</span><strong>'+scores[j]+' 分</strong>'+btn('tab-'+i,'复盘','outline')+'</div>'+progressButtons(i,true)).join('')}
+    <div class="advice"><h4>${ico('idea',18)}${lowest<100?'建议先练'+cats[low][0]+'第 '+(focus.p+1)+' 题 · '+esc(q.skill):'这组全部满分'}</h4><p>${lowest<100?esc(focus.grade.focus):'换一组练习，尝试减少回放次数并记录用时。'}</p></div>
+    <p class="small">本组按各科本轮均分等权计算。单题重练不改变成绩，每日榜单取各科当天完整一轮的最高分。练习分无法换算为 ETS 成绩。</p>
     <div class="foot">${btn('skills','选择科目','outline')}${btn('newgroup','下一组练习','primary')}</div></section>`;
 }
 const stamp=d=>new Date(d).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false});
 function historyList(){
   const practiced=Object.keys(state.results).length,done=dailyBest().filter(x=>x!==null).length,avgScore=practiced?avg(Object.values(state.results).map(r=>r.grade.score)):'—';
   return `<div class="topic"><h1>练习记录</h1>${btn('practice','继续练习','outline')}</div>
-  <div class="stats"><div><span>今日已练科目</span><b>${done} <small>/ 4</small></b></div><div><span>已练题数</span><b>${practiced} <small>/ ${bank.length*4}</small></b></div><div><span>各题最近一次均分</span><b>${avgScore}</b></div></div>
+  <div class="stats"><div><span>今日完成科目</span><b>${done} <small>/ 4</small></b></div><div><span>已练题数</span><b>${practiced} <small>/ ${bank.length*4}</small></b></div><div><span>各题最近一次均分</span><b>${avgScore}</b></div></div>
   <section class="card log"><h2>提交记录</h2>${state.hist.length?state.hist.slice().reverse().map((e,i)=>logRow(e,'past-'+(state.hist.length-1-i),stamp(e.date))).join(''):empty('history','还没有练习记录','提交第一道题后，就能在这里回看答案与分析。')}</section>`;
 }
 function empty(icon,title,text){
@@ -326,7 +378,7 @@ function savedPage(){
 }
 function logRow(e,act,label){
   const q=query(e.g,e.c),str=e.grade?e.grade.score+' 分':'未提交';
-  return btn(act,ico(cats[e.c][2],22)+'<div><b>第 '+pad(e.g+1)+' 组 · '+names[q.type][1]+'</b><span>'+esc(q.skill)+'</span></div><span class="date">'+label+'</span><b class="scoreVal">'+str+'</b>','logRow');
+  return btn(act,ico(cats[e.c][2],22)+'<div><b>'+(e.pack==null?cats[e.c][0]:'第 '+pad(e.pack+1)+' 组 · 第 '+(e.p+1)+' 题')+' · '+names[q.type][1]+'</b><span>'+esc(q.skill)+'</span></div><span class="date">'+label+'</span><b class="scoreVal">'+str+'</b>','logRow');
 }
 function render(scroll=true){
   stopMedia();navbar();
@@ -335,33 +387,71 @@ function render(scroll=true){
   initPlayer();save();
   if(scroll)window.scrollTo(0,0);
 }
-function goto(g,c){
+function goto(g,c,p=firstBlank(g,c)){
   if(!state.skills.includes(c)){state.skills=[...state.skills,c].sort();toast('已将'+cats[c][0]+'加入当前练习。')}
-  state.g=g;state.c=c;changeLink();view='practice';render()}
-function firstOpen(g){return state.skills.find(i=>!result(g,i))??state.skills[0]}
+  state.g=g;state.c=c;state.p=p;changeLink();view='practice';render();
+}
+function visitOriginal(id,c,preferred){
+  const g=[preferred,state.g,...ROUND_PLAN.map((_,i)=>i)].find(i=>ROUND_PLAN[i]?.[c].includes(id));
+  if(g!=null)goto(g,c,sectionIds(g,c).indexOf(id));
+}
+function firstOpen(g){return state.skills.find(i=>!sectionDone(g,i))??state.skills[0]}
+function nextItem(){
+  const {g,c,p}=state,items=runAt()?.items;
+  if(items)for(let j=1;j<=items.length;j++){
+    const idx=(p+j)%items.length;
+    if(items[idx]==null)return goto(g,c,idx);
+  }
+  for(let m=1;m<=4;m++){
+    const i=(c+m)%4;
+    if(state.skills.includes(i)&&!sectionDone(g,i))return goto(g,i);
+  }
+  view='summary';render();
+}
 function nextGroup(mix){
-  let available=bank.map((_,i)=>i).filter(i=>i!==state.g&&!completed(i));
-  if(!available.length)available=bank.map((_,i)=>i).filter(i=>i!==state.g&&completed(i)<state.skills.length);
-  let g=(state.g+1)%bank.length;
+  const available=ROUND_PLAN.map((_,i)=>i).filter(i=>i!==state.g&&completed(i)<state.skills.length);
+  let g=(state.g+1)%ROUND_PLAN.length;
   if(mix&&available.length)g=available[Math.floor(Math.random()*available.length)];
   else if(available.length)g=available.find(i=>i>state.g)??available[0];
   goto(g,firstOpen(g));
 }
 function submit(){
   if(!canSubmit()||result()||rec)return;
-  const answer=draft();
-  const data={g:state.g,c:state.c,answer,grade:scoreAnswer(query(),answer),date:boardNow()};
-  if(state.c===1)data.voice=voiceAdvice(micStats[key()],query(),answer);
-  delete state.redo[key()];
-  delete state.drafts[key()];state.results[key()]=data;
-  state.hist.push(data);
+  const {g,c,p}=state,answer=draft(),date=boardNow(),run=runAt()||newRun();
+  const review=run.items[p]!=null;
+  const data={g:itemId(),pack:g,c,p,answer,grade:scoreAnswer(query(),answer),date,review};
+  if(c===1)data.voice=voiceAdvice(micStats[key()],query(),answer);
+  delete state.redo[key()];delete state.drafts[key()];
+  state.results[taskKey()]=data;
+  const index=state.hist.push(data)-1;
+  if(review)run.review[p]=index;
+  else{
+    run.items[p]=index;
+    if(run.items.every(j=>j!=null)){
+      const entries=run.items.map(j=>state.hist[j]);
+      state.rounds.push({g,c,date,answer:entries.map(r=>r.answer),grade:{score:avg(entries.map(r=>r.grade.score))}});
+    }
+  }
   render();boardAfterSubmit();
-  $('.heading').scrollIntoView({block:'start',behavior:'auto'});
+  $('.roundHead')?.scrollIntoView({block:'start',behavior:'auto'});
+}
+function clearAttempt(k){
+  delete state.redo[k];delete state.drafts[k];delete micStats[k];
+  if(playbacks[k]){URL.revokeObjectURL(playbacks[k]);delete playbacks[k]}
 }
 function retry(){
-  state.redo[key()]=true;delete state.drafts[key()];delete micStats[key()];
-  if(playbacks[key()]){URL.revokeObjectURL(playbacks[key()]);delete playbacks[key()]}
+  if(!result())return;
+  clearAttempt(key());state.redo[key()]=true;
   render();
+}
+function askRestart(){
+  if(!sectionDone())return;
+  dialog('重练整科',`<p>从第 1 题重新练习${cats[state.c][0]}，答完 ${sectionIds().length} 题后重新计算均分。今日最高分和原来的答题记录都会保留。</p><div class="foot">${btn('close','取消','outline')}${btn('restartNow','开始新一轮','primary')}</div>`);
+}
+function restartSection(){
+  if(!sectionDone())return;
+  sectionIds().forEach((_,p)=>clearAttempt(key(state.g,state.c,p)));
+  newRun();goto(state.g,state.c,0);
 }
 function update(){if($('#submit'))$('#submit').disabled=!canSubmit()||!!rec;save()}
 document.addEventListener('keydown',e=>{
@@ -388,7 +478,7 @@ document.addEventListener('click',e=>{
   const target=e.target.closest('[data-action]');
   if(!target)return;
   e.preventDefault();
-  const [act,n,z]=target.dataset.action.split('-'),i=Number(n);
+  const [act,n,z,pos]=target.dataset.action.split('-'),i=Number(n);
   if(rec&&act!=='record'){toast('请先结束本次录音，再继续操作。');return}
   if(handleSkills(act,i)||relayAction(act,n)||boardEvents(act,n))return;
   if(act==='share'||act==='shareAll'||act==='shareOne'){sharePanel(act==='shareOne');return}
@@ -398,17 +488,17 @@ document.addEventListener('click',e=>{
   if(act==='help'){help();return}
   if(act==='picker'){pick();return}
   if(act==='resetPick'){filterBand=0;filterType='';onlyNew=false;pick();return}
-  if(act==='pick'){modal.close();goto(i,z!==undefined?Number(z):firstOpen(i));return}
+  if(act==='pick'){modal.close();goto(i,z!==undefined?Number(z):firstOpen(i),pos==null?undefined:+pos);return}
   if(act==='past'){
     const d=state.hist[i],q=query(d.g,d.c);
-    dialog('第 '+pad(d.g+1)+' 组 · '+names[q.type][1],gradeBlock(q,d,false)+btn('visit-'+d.g+'-'+d.c,'前往这道题','primary'));return
+    dialog((d.pack==null?cats[d.c][0]:'第 '+pad(d.pack+1)+' 组 · 第 '+(d.p+1)+' 题')+' · '+names[q.type][1],gradeBlock(q,d,false)+btn('visit-'+d.g+'-'+d.c+(d.pack==null?'':'-'+d.pack),'前往这道题','primary'));return
   }
-  if(act==='visit'){if(modal.open)modal.close();goto(i,+z);return}
+  if(act==='visit'){if(modal.open)modal.close();visitOriginal(i,+z,pos==null?undefined:+pos);return}
   if(['practice','history','saved','summary'].includes(act)){view=act;filter='all';render();return}
   if(act==='filter'){filter=n;render(false);return}
   if(act==='tab'){goto(state.g,i);return}
   if(act==='mark'){
-    const k=key(),has=state.saved.includes(k);
+    const k=taskKey(),has=state.saved.includes(k);
     state.saved=has?state.saved.filter(x=>x!==k):[...state.saved,k];
     target.classList.toggle('marked',!has);
     target.title=has?'收藏本题':'取消收藏';
@@ -416,7 +506,18 @@ document.addEventListener('click',e=>{
     toast(has?'已取消收藏':'已收藏到错题本');save();return;
   }
   if(act==='shuffle'||act==='newgroup'){nextGroup(act==='shuffle');return}
-  if(act==='next'){for(let m=1;m<=4;m++){const j=(state.c+m)%4;if(state.skills.includes(j)&&!result(state.g,j)){goto(state.g,j);return}}}
+  if(act==='next'){nextItem();return}
+  if(act==='step'){
+    const run=runAt(state.g,i);
+    if(view==='summary'&&run?.items[+z]!=null){
+      const d=state.hist[run.items[+z]];
+      dialog(cats[i][0]+' · 第 '+(+z+1)+' 题 · 本轮计分',gradeBlock(query(d.g,i),d,false)+btn('visit-'+d.g+'-'+i+'-'+state.g,'前往这道题','primary'));
+    }else goto(state.g,i,+z);
+    return
+  }
+  if(act==='restart'){askRestart();return}
+  if(act==='restartNow'){modal.close();restartSection();return}
+  if(act==='cancelRetry'){clearAttempt(key());render();return}
   if(act==='option'&&!result()){
     state.drafts[key()]=i;document.querySelectorAll('.option').forEach((el,j)=>{el.classList.toggle('selected',i===j);el.setAttribute('aria-pressed',String(i===j))});update();return
   }
@@ -614,11 +715,12 @@ function voiceAdvice(info,q,a){
 const HOME_SHARE=practiceHome;
 const shareIcon='<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="12" r="3.1"/><circle cx="18" cy="5" r="3.1"/><circle cx="18" cy="19" r="3.1"/><path d="M9 10.5 15 6.5M9 13.5l6 4"/></svg>';
 const shareIndex=Number(new URLSearchParams(location.search).get('set'));
-if(Number.isInteger(shareIndex)&&shareIndex>=1&&shareIndex<=bank.length&&state.g!==shareIndex-1){
-  state.g=shareIndex-1;
-  state.c=firstOpen(state.g);
+const linkedGroup=Number.isInteger(shareIndex)&&shareIndex>=1&&shareIndex<=ROUND_PLAN.length&&state.g!==shareIndex-1;
+if(linkedGroup)state.g=shareIndex-1;
+if(linkedGroup||!state.skills.includes(state.c)||selectedFromLink.length&&savedSkills.join()!==state.skills.join()){
+  state.c=firstOpen(state.g);state.p=firstBlank(state.g,state.c);
 }
-if(!state.skills.includes(state.c)||selectedFromLink.length&&savedSkills.join()!==state.skills.join())state.c=firstOpen(state.g);
+if(!Number.isInteger(state.p)||itemId()==null||!runAt()&&state.drafts[key()]==null)state.p=firstBlank(state.g,state.c);
 const skillParam=(skills=state.skills)=>skills.map(i=>shortSkills[i]).join('');
 const shareUrl=(n=0,skills=state.skills)=>HOME_SHARE+'?'+(n?'set='+n+'&':'')+'skills='+skillParam(skills);
 

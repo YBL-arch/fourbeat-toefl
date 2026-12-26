@@ -198,20 +198,22 @@ function timer(){
 }
 setInterval(timer,1000);
 window.addEventListener('pagehide',()=>{save();stopMedia()});
+window.addEventListener('pageshow',event=>{if(event.persisted)initPlayer()});
 function topBlock(){
   return `<div class="topic"><div class="flex"><h1>自由练习</h1>${btn('picker','第 '+pad(state.g+1)+' 组 '+ico('down',16),'groupBtn','aria-label="选择练习组，第 '+(state.g+1)+' 组"')}</div><div class="flex controls">${btn('skills','<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M3 7h4m6 0h8M3 17h9m6 0h3"/><circle cx="10" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></svg>选择科目','skillBtn switch','aria-haspopup="dialog"')}<span class="timer"  title="本组累计答题时间">${ico('clock',19)}<span id="timer">${time(state.times[state.g]||0)}</span></span>${btn('shuffle',ico('shuffle',17)+'换一组','outline switch')}</div></div>
   <div class="tabs" style="grid-template-columns:repeat(${state.skills.length},minmax(0,1fr))" role="group" aria-label="切换考试科目">${state.skills.map(i=>{const [zh,en,ic]=cats[i];return btn('tab-'+i,`${ico(ic,23)}<b>${zh}</b><span>${answered(state.g,i)} / ${sectionIds(state.g,i).length} 题</span><i class="${sectionDone(state.g,i)?'done':''}">${sectionDone(state.g,i)?ico('check',13):''}</i>`,'tab'+(state.c===i?' on':''),'aria-pressed="'+(state.c===i)+'"')}).join('')}</div>`;
 }
 function audioPanel(){
-  const id=(state.c?'s':'l')+itemId();
+  const n=itemId(),id=(state.c?'s':'l')+n;
+  const version=state.c===0&&n>=72&&n<=143?'?v=us48b':'';
   const [dur,bars]=wave[id];
   const waveform=bars.map((h,i)=>'<i style="height:'+Math.max(8,h)+'%"></i>').join('');
   return `<div class="player">
   <div class="art" aria-hidden="true"><div class="glow"></div><div class="ring"></div><div class="ring ring2"></div><span class="note n1">♪</span><span class="note n2">♫</span><span class="star st1">✦</span><span class="star st2">✦</span><img src="headset.webp" alt=""></div>
-  <audio id="source" playsinline webkit-playsinline preload="metadata" src="audio/${id}.mp3"></audio>
+  <audio id="source" playsinline webkit-playsinline preload="metadata" src="audio/${id}.mp3${version}"></audio>
   ${btn('play',ico('play',30),'play','id="play" aria-label="播放音频"')}
   <div class="track"><div class="wave" id="wave">${waveform}<input id="scrub" aria-label="音频进度" type="range" value="0" max="${dur}" step="0.01"></div>
-  <div class="trackBottom"><span><b id="pos">00:00</b><span class="slash"> / </span>${time(dur)}</span><div>${btn('speed',(state.speed===1?'1.0':state.speed)+'×','speed','id="speed" title="切换语速" aria-label="切换语速"')}${btn('mute',ico(state.mute?'mute':'sound',19),'sound','id="mute" aria-label="切换静音"')}</div></div></div>
+  <div class="trackBottom"><span><b id="pos">00:00</b><span class="slash"> / </span><span id="duration">${time(dur)}</span></span><div>${btn('speed',(state.speed===1?'1.0':state.speed)+'×','speed','id="speed" title="切换语速" aria-label="切换语速"')}${btn('mute',ico(state.mute?'mute':'sound',19),'sound','id="mute" aria-label="切换静音"')}</div></div></div>
   </div>`;
 }
 function choices(q){
@@ -549,11 +551,13 @@ function initPlayer(){
   player=$('#source');
   if(!player)return;
   player.playbackRate=state.speed;player.muted=state.mute;
+  player.onloadedmetadata=player.ondurationchange=syncAudio;
   player.ontimeupdate=syncAudio;player.onended=syncAudio;
   player.onplay=()=>{const r=$('#replay audio')||$('.answerBox audio');if(r)r.pause();syncAudio()};
   player.onpause=syncAudio;
   const recorded=$('#replay audio')||$('.answerBox audio');
   if(recorded)recorded.onplay=()=>player?.pause();
+  if(player.readyState)syncAudio();
 }
 function syncAudio(){
   if(!player||!$('#play'))return;
@@ -562,6 +566,10 @@ function syncAudio(){
   $('#play').setAttribute('aria-label',paused?'播放音频':'暂停音频');
   $('#pos').textContent=time(player.currentTime);
   const scrub=$('#scrub');
+  if(Number.isFinite(player.duration)&&player.duration>0&&+scrub.max!==player.duration){
+    scrub.max=player.duration;
+    $('#duration').textContent=time(player.duration);
+  }
   scrub.value=player.currentTime;
   const ratio=player.currentTime/(player.duration||+scrub.max);
   const bars=document.querySelectorAll('#wave i');
@@ -574,7 +582,10 @@ async function toggleAudio(){
   try{await player.play()}catch(e){if(e.name!=='AbortError')toast('音频加载失败，请检查网络后重新播放。')}
 }
 function stopMedia(){
-  if(player){player.onpause=null;player.ontimeupdate=null;player.pause();player=null}
+  if(player){
+    player.onloadedmetadata=player.ondurationchange=player.onpause=player.ontimeupdate=player.onplay=player.onended=null;
+    player.pause();player=null;
+  }
   document.querySelectorAll('audio').forEach(a=>a.pause());
   if(rec)stopRecording();
 }
